@@ -1,0 +1,789 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Private landlord workspace profile, UPI details, and notification preferences owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "upiId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "lastBackupAtIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "notificationPreferences": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "upiId", "email", "createdAt", "updatedAt"]
+    },
+    "Property": {
+      "title": "Property",
+      "description": "A residential, commercial, or mixed-use real estate property owned by the user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "locality": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "address": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 320
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "photoId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "propertyType": {
+          "type": "string",
+          "enum": ["Residential", "Commercial", "Mixed-Use"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "name", "locality", "city", "address", "imageUrl", "propertyType", "createdAt", "updatedAt"]
+    },
+    "Unit": {
+      "title": "Unit",
+      "description": "An individual rentable flat, villa, shop, or office within a property.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "propertyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "monthlyRent": {
+          "type": "number"
+        },
+        "monthlyMaintenance": {
+          "type": "number"
+        },
+        "utilityPending": {
+          "type": "number"
+        },
+        "meterNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "securityDeposit": {
+          "type": "number"
+        },
+        "dueDayOfMonth": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["paid", "due_soon", "overdue", "vacant"]
+        },
+        "tenantId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "activeLeaseId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "lastPaidDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "vacantDays": {
+          "type": "number"
+        },
+        "dueInDays": {
+          "type": "number"
+        },
+        "overdueDays": {
+          "type": "number"
+        },
+        "photoIds": {
+          "type": "array",
+          "description": "Bounded list of up to 6 photo IDs from /users/{userId}/photos belonging to this unit."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "propertyId", "unitCode", "title", "monthlyRent", "monthlyMaintenance", "utilityPending", "meterNumber", "securityDeposit", "dueDayOfMonth", "status", "createdAt", "updatedAt"]
+    },
+    "Tenant": {
+      "title": "Tenant",
+      "description": "Active or vacated tenant lease record with contact details, PAN, and optional move-out settlement.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24
+        },
+        "contactNumbers": {
+          "type": "array"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "panNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24
+        },
+        "occupation": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "leaseStart": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "leaseEnd": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "escalationPercent": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "ex_tenant"]
+        },
+        "agreementDocId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "agreementFileName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "idProofDocId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "idProofFileName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "vacatedAtIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "lastUnitId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "lastUnitCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "lastPropertyName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "settlement": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "name", "phone", "email", "panNumber", "occupation", "unitId", "leaseStart", "leaseEnd", "escalationPercent", "status", "createdAt", "updatedAt"]
+    },
+    "RentObligation": {
+      "title": "RentObligation",
+      "description": "Monthly rent and utility obligation for an occupied rental unit.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "propertyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leaseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "billingCycle": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}$"
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "amountDue": {
+          "type": "number"
+        },
+        "amountReceived": {
+          "type": "number"
+        },
+        "balance": {
+          "type": "number"
+        },
+        "overpaymentCredit": {
+          "type": "number"
+        },
+        "obligationStatus": {
+          "type": "string",
+          "enum": ["upcoming", "due", "partially_paid", "paid", "overdue"]
+        },
+        "uiStatus": {
+          "type": "string",
+          "enum": ["paid", "due_soon", "overdue", "vacant"]
+        },
+        "paymentCount": {
+          "type": "integer"
+        },
+        "isProrated": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "propertyId", "unitId", "leaseId", "tenantId", "billingCycle", "dueDate", "amountDue", "amountReceived", "balance", "overpaymentCredit", "obligationStatus", "uiStatus", "paymentCount", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Immutable financial transaction for rent receipts, expenses, or reversals.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "propertyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tenantName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "billingCycle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "billingCycleIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "entryType": {
+          "type": "string",
+          "enum": ["Rent & Utility", "Utility Bill", "Maintenance Expense"]
+        },
+        "vendorCategory": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "vendorCategoryComments": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "rentAmount": {
+          "type": "number"
+        },
+        "utilityAmount": {
+          "type": "number"
+        },
+        "totalAmount": {
+          "type": "number"
+        },
+        "mode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "referenceId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["paid", "due_soon", "overdue", "vacant"]
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "entryKind": {
+          "type": "string",
+          "enum": ["payment", "expense", "reversal", "adjustment"]
+        },
+        "receiptStatus": {
+          "type": "string",
+          "enum": ["posted", "reversed"]
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["manual_unverified", "verified_integration"]
+        },
+        "submissionId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "receiptDocId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "receiptFileName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "recordedByName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "recordedAtIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "reversesId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "obligationId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "unitId", "propertyId", "tenantName", "billingCycle", "date", "entryType", "rentAmount", "utilityAmount", "totalAmount", "mode", "referenceId", "status", "createdAt", "updatedAt"]
+    },
+    "ReminderLogEntry": {
+      "title": "ReminderLogEntry",
+      "description": "Append-only record of WhatsApp rent reminders sent by the landlord.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "selectedPhoneE164": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "contactLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "messagePreview": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": ["user_reported"]
+        },
+        "reportedAtIso": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "unitId", "tenantId", "selectedPhoneE164", "contactLabel", "messagePreview", "status", "reportedAtIso", "createdAt"]
+    },
+    "ActivityAuditRecord": {
+      "title": "ActivityAuditRecord",
+      "description": "Append-only portfolio activity audit entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "targetType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "propertyId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAtIso": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "action", "targetType", "targetId", "summary", "actorUid", "createdAtIso", "createdAt"]
+    },
+    "MediaPhoto": {
+      "title": "MediaPhoto",
+      "description": "Compressed property exterior or unit interior photo stored for cloud sync and tenant enquiry sharing.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["property", "unit"]
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "propertyId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "caption": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/webp", "image/png"]
+        },
+        "dataUrl": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 220000,
+          "pattern": "^data:image/(jpeg|webp|png);base64,"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "targetType", "targetId", "propertyId", "caption", "fileName", "mimeType", "dataUrl", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspace" },
+      "description": "Root workspace profile and preferences document for each authenticated landlord."
+    },
+    "/users/{userId}/properties/{propertyId}": {
+      "schema": { "$ref": "#/entities/Property" },
+      "description": "Landlord-owned real estate properties."
+    },
+    "/users/{userId}/units/{unitId}": {
+      "schema": { "$ref": "#/entities/Unit" },
+      "description": "Rentable units belonging to properties in the user's workspace."
+    },
+    "/users/{userId}/tenants/{tenantId}": {
+      "schema": { "$ref": "#/entities/Tenant" },
+      "description": "Active tenants and vacated ex-tenants with PII strictly isolated to the workspace owner."
+    },
+    "/users/{userId}/obligations/{obligationId}": {
+      "schema": { "$ref": "#/entities/RentObligation" },
+      "description": "Monthly rent obligations reconciled against payments."
+    },
+    "/users/{userId}/ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Rent receipts, expenses, and immutable reversal entries."
+    },
+    "/users/{userId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/ReminderLogEntry" },
+      "description": "Append-only WhatsApp rent reminder logs."
+    },
+    "/users/{userId}/activity/{eventId}": {
+      "schema": { "$ref": "#/entities/ActivityAuditRecord" },
+      "description": "Append-only portfolio activity audit trail."
+    },
+    "/users/{userId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/MediaPhoto" },
+      "description": "Compressed property and unit photos for cloud sync and sharing with prospective tenant enquiries."
+    }
+  }
+}

@@ -1,0 +1,659 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Calendar,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileText,
+  Paperclip,
+  Plus,
+  RefreshCw,
+  Search,
+} from 'lucide-react';
+import {
+  LedgerEntry,
+  Property,
+  RentObligation,
+  RentStatus,
+  Unit,
+} from '../types/assetTrack';
+import { formatDisplayINR, formatIndianDate } from '../utils/formatters';
+import {
+  formatBillingCycleLabel,
+  shiftBillingCycle,
+  toDateOnlyInTimeZone,
+} from '../domain/rentWorkflow';
+import { StatusBadge } from './StatusBadge';
+import { EmptyState, ErrorState, LedgerSkeletonRows } from './StateViews';
+import { sanitizeCsvCell } from '../utils/monthlyReportPdf';
+import { saveOrShareExportFile } from '../utils/mobileDownload';
+
+interface LedgersViewProps {
+  ledger: LedgerEntry[];
+  units: Unit[];
+  properties: Property[];
+  obligations?: RentObligation[];
+  selectedMonth?: string;
+  onSelectMonth?: (monthIso: string) => void;
+  isRefreshing: boolean;
+  ledgerError: string | null;
+  onRefreshLedger: () => void;
+  onClearError: () => void;
+  onAddExpense: () => void;
+  onRecordForUnit: (unit: Unit) => void;
+  onViewReceipt: (entry: LedgerEntry) => void;
+  onOpenPrivateReceiptDoc?: (entry: LedgerEntry) => void;
+  onReversePayment?: (entry: LedgerEntry, reason: string) => Promise<void> | void;
+  onExportSuccess: () => void;
+  privacyMode?: boolean;
+  isPro?: boolean;
+  onOpenMonthlyReport?: (monthIso?: string) => void;
+}
+
+type LedgerFilter = 'all' | 'paid' | 'due_soon' | 'overdue';
+
+export const LedgersView: React.FC<LedgersViewProps> = ({
+  ledger,
+  units,
+  properties,
+  obligations = [],
+  selectedMonth,
+  onSelectMonth,
+  isRefreshing,
+  ledgerError,
+  onRefreshLedger,
+  onClearError,
+  onAddExpense,
+  onRecordForUnit,
+  onViewReceipt,
+  onOpenPrivateReceiptDoc,
+  onReversePayment,
+  onExportSuccess,
+  privacyMode = false,
+  isPro = true,
+  onOpenMonthlyReport,
+}) => {
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<LedgerFilter>('all');
+  const [internalMonth, setInternalMonth] = useState<string>('all');
+  const [reversingId, setReversingId] = useState<string | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [isReversing, setIsReversing] = useState(false);
+
+  const monthFilter = selectedMonth ?? internalMonth;
+  const setMonthFilter = (next: string) => {
+    if (onSelectMonth) {
+      onSelectMonth(next);
+    } else {
+      setInternalMonth(next);
+    }
+  };
+
+  const currentMonthIso = useMemo(
+    () => toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata').slice(0, 7),
+    []
+  );
+
+  const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
+  const propertyMap = useMemo(() => new Map(properties.map((p) => [p.id, p])), [properties]);
+  const obligationMap = useMemo(
+    () => new Map(obligations.map((o) => [o.id, o])),
+    [obligations]
+  );
+
+  const monthScopedLedger = useMemo(() => {
+    if (monthFilter === 'all') return ledger;
+    return ledger.filter((entry) => {
+      const entryMonth = entry.billingCycleIso || entry.date.slice(0, 7);
+      return entryMonth === monthFilter;
+    });
+  }, [ledger, monthFilter]);
+
+  const filteredLedger = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return monthScopedLedger
+      .filter((entry) => {
+        if (statusFilter !== 'all' && entry.status !== statusFilter) return false;
+        if (!q) return true;
+        const unit = unitMap.get(entry.unitId);
+        const prop = propertyMap.get(entry.propertyId);
+        return (
+          entry.tenantName.toLowerCase().includes(q) ||
+          entry.referenceId.toLowerCase().includes(q) ||
+          (unit?.unitCode.toLowerCase().includes(q) ?? false) ||
+          (unit?.title.toLowerCase().includes(q) ?? false) ||
+          (prop?.city.toLowerCase().includes(q) ?? false)
+        );
+      })
+      .sort((a, b) => {
+        const rank: Record<RentStatus, number> = {
+          overdue: 0,
+          due_soon: 1,
+          vacant: 2,
+          paid: 3,
+        };
+        if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status];
+        return b.date.localeCompare(a.date);
+      });
+  }, [monthScopedLedger, search, statusFilter, unitMap, propertyMap]);
+
+  const summary = useMemo(() => {
+    const settledInflow = monthScopedLedger
+      .filter(
+        (l) =>
+          l.status === 'paid' &&
+          l.entryType !== 'Maintenance Expense' &&
+          l.entryType !== 'Utility Bill' &&
+          l.entryKind !== 'reversal' &&
+          l.receiptStatus !== 'reversed' &&
+          l.totalAmount > 0
+      )
+      .reduce((s, l) => s + l.totalAmount, 0);
+    const pendingInflow = monthScopedLedger
+      .filter(
+        (l) =>
+          (l.status === 'overdue' || l.status === 'due_soon') &&
+          l.entryKind !== 'reversal' &&
+          l.receiptStatus !== 'reversed' &&
+          l.totalAmount > 0
+      )
+      .reduce((s, l) => s + l.totalAmount, 0);
+    const expensesOutflow = monthScopedLedger
+      .filter((l) => l.entryType === 'Maintenance Expense' || l.entryType === 'Utility Bill')
+      .reduce((s, l) => s + l.totalAmount, 0);
+    return { settledInflow, pendingInflow, expensesOutflow };
+  }, [monthScopedLedger]);
+
+  const handleStepMonth = (dir: -1 | 1) => {
+    if (monthFilter === 'all') {
+      if (dir === -1) {
+        setMonthFilter(currentMonthIso);
+      }
+      return;
+    }
+    if (dir === 1 && monthFilter >= currentMonthIso) return;
+    const next = shiftBillingCycle(monthFilter, dir);
+    setMonthFilter(next > currentMonthIso ? currentMonthIso : next);
+  };
+
+  const canStepNewer = monthFilter !== 'all' && monthFilter < currentMonthIso;
+
+  const handleDownloadCsv = async () => {
+    const headers = [
+      'Date',
+      'Cycle',
+      'Unit',
+      'Tenant / Payee',
+      'Type',
+      'Category',
+      'Rent (INR)',
+      'Utility/Maint (INR)',
+      'Total (INR)',
+      'Mode',
+      'Reference',
+      'Status',
+    ];
+    const rows = filteredLedger.map((entry) => {
+      const unit = unitMap.get(entry.unitId);
+      const categoryLabel =
+        entry.vendorCategory === 'Other' && entry.vendorCategoryComments
+          ? `Other (${entry.vendorCategoryComments})`
+          : entry.vendorCategory || '';
+      return [
+        entry.date,
+        entry.billingCycle,
+        unit?.unitCode ?? entry.unitId,
+        entry.tenantName,
+        entry.entryType,
+        categoryLabel,
+        entry.rentAmount,
+        entry.utilityAmount,
+        entry.totalAmount,
+        entry.mode,
+        entry.referenceId,
+        entry.receiptStatus === 'reversed' ? 'reversed' : entry.status,
+      ]
+        .map(sanitizeCsvCell)
+        .join(',');
+    });
+    const csv = [headers.map(sanitizeCsvCell).join(','), ...rows].join('\n');
+    const fileName = `asset-track-payments-${monthFilter === 'all' ? 'all' : monthFilter}.csv`;
+    try {
+      await saveOrShareExportFile({
+        content: csv,
+        fileName,
+        mimeType: 'text/csv;charset=utf-8;',
+      });
+      onExportSuccess();
+    } catch {
+      // ignore cancelled share sheet
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Page Title */}
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h1 className="text-[22px] font-bold leading-7 tracking-[-0.015em] text-[#0F172A]">
+            Payments
+          </h1>
+          <p className="text-[12px] text-[#475569]">
+            {monthFilter === 'all'
+              ? 'All months · Rent receipts, utility splits & HRA PDFs'
+              : `${formatBillingCycleLabel(monthFilter)} · Month-wise ledger & HRA PDFs`}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={onAddExpense}
+          className="inline-flex h-11 items-center justify-center gap-1.5 rounded-[8px] bg-[#1D4ED8] px-3.5 text-[13px] font-semibold text-white hover:bg-[#1E40AF] transition-colors whitespace-nowrap shrink-0"
+        >
+          <Plus className="h-4 w-4" />
+          <span>Log Bill</span>
+        </button>
+      </div>
+
+      {/* Month-Wise Data Selector (any past month supported) */}
+      <div className="flex items-center gap-1.5 rounded-[12px] border border-[#E2E8F0] bg-white p-1.5 elevation-tier-1">
+        <button
+          type="button"
+          onClick={() => handleStepMonth(-1)}
+          aria-label="Previous month"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-[#E2E8F0] bg-[#F8F9FB] text-[#475569] hover:text-[#0F172A] transition-colors"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </button>
+
+        {monthFilter === 'all' ? (
+          <button
+            type="button"
+            onClick={() => setMonthFilter(currentMonthIso)}
+            className="inline-flex h-9 flex-1 min-w-0 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-[#F8F9FB] px-3 text-[13px] font-semibold text-[#0F172A] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] transition-colors truncate"
+          >
+            <Calendar className="h-3.5 w-3.5 shrink-0 text-[#1D4ED8]" />
+            <span className="truncate">All Months ({ledger.length}) · Pick Month</span>
+          </button>
+        ) : (
+          <div className="relative flex-1 min-w-0">
+            <Calendar className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#1D4ED8]" />
+            <input
+              type="month"
+              aria-label="Filter payments by month"
+              max={currentMonthIso}
+              value={monthFilter}
+              onChange={(e) => {
+                if (!e.target.value) {
+                  setMonthFilter('all');
+                } else if (/^\d{4}-\d{2}$/.test(e.target.value)) {
+                  setMonthFilter(
+                    e.target.value > currentMonthIso ? currentMonthIso : e.target.value
+                  );
+                }
+              }}
+              className="h-9 w-full rounded-[8px] border border-[#E2E8F0] bg-[#F8F9FB] pl-8 pr-2.5 text-[13px] font-semibold text-[#0F172A] focus:outline-2 focus:outline-[#1D4ED8] tabular-nums"
+            />
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => handleStepMonth(1)}
+          disabled={!canStepNewer}
+          aria-label="Next month"
+          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-[#E2E8F0] bg-[#F8F9FB] text-[#475569] hover:text-[#0F172A] disabled:opacity-40 transition-colors"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </button>
+
+        {monthFilter !== 'all' && (
+          <button
+            type="button"
+            onClick={() => setMonthFilter('all')}
+            className="inline-flex h-9 shrink-0 items-center rounded-[8px] bg-[#EFF6FF] px-2.5 text-[11px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors whitespace-nowrap"
+          >
+            All
+          </button>
+        )}
+      </div>
+
+      {/* Summary Strip */}
+      <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-[12px] border border-[#E2E8F0] bg-white p-3 elevation-tier-1">
+          <div className="text-[11px] font-medium text-[#475569]">Settled</div>
+          <div className="mt-0.5 text-[14px] font-bold text-[#059669] tabular-nums">
+            {formatDisplayINR(summary.settledInflow, privacyMode)}
+          </div>
+        </div>
+        <div className="rounded-[12px] border border-[#E2E8F0] bg-white p-3 elevation-tier-1">
+          <div className="text-[11px] font-medium text-[#475569]">Pending</div>
+          <div className="mt-0.5 text-[14px] font-bold text-[#0F172A] tabular-nums">
+            {formatDisplayINR(summary.pendingInflow, privacyMode)}
+          </div>
+        </div>
+        <div className="rounded-[12px] border border-[#E2E8F0] bg-white p-3 elevation-tier-1">
+          <div className="text-[11px] font-medium text-[#475569]">Outflows</div>
+          <div className="mt-0.5 text-[14px] font-bold text-[#0F172A] tabular-nums">
+            {formatDisplayINR(summary.expensesOutflow, privacyMode)}
+          </div>
+        </div>
+      </div>
+
+      {/* Search & Utility Toolbar */}
+      <div className="space-y-2.5">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search tenant, unit code, or UTR..."
+            aria-label="Search payment entries"
+            className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white pl-10 pr-4 text-[14px] text-[#0F172A] placeholder:text-[#94A3B8] transition-all"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onRefreshLedger}
+            disabled={isRefreshing}
+            className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] disabled:opacity-60 transition-colors whitespace-nowrap"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${isRefreshing ? 'animate-spin text-[#1D4ED8]' : 'text-[#475569]'}`} />
+            <span>{isRefreshing ? 'Refreshing...' : 'Refresh'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadCsv}
+            className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] transition-colors whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0 text-[#475569]" />
+            <span>Export CSV</span>
+          </button>
+
+          {onOpenMonthlyReport && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenMonthlyReport(monthFilter !== 'all' ? monthFilter : undefined)
+              }
+              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 text-[12px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors whitespace-nowrap"
+            >
+              <FileText className="h-3.5 w-3.5 shrink-0" />
+              <span>{isPro ? 'Monthly Report' : 'Monthly Report'}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-4 gap-1 rounded-[10px] bg-[#F1F4F8] p-1">
+          {(
+            [
+              { id: 'all', label: 'All' },
+              { id: 'overdue', label: 'Overdue' },
+              { id: 'due_soon', label: 'Due Soon' },
+              { id: 'paid', label: 'Paid' },
+            ] as const
+          ).map((tab) => {
+            const active = statusFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id)}
+                className={`min-h-[36px] rounded-[7px] px-2 text-[12px] font-semibold transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-white text-[#0F172A] elevation-tier-1'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Body: Error -> Loading -> Empty -> List */}
+      {ledgerError ? (
+        <ErrorState
+          title="Unable to refresh payment ledger"
+          message={ledgerError}
+          onRetry={onClearError}
+          retryLabel="Retry Ledger Load"
+        />
+      ) : isRefreshing ? (
+        <LedgerSkeletonRows count={5} />
+      ) : ledger.length === 0 ? (
+        <EmptyState
+          headline="No Payments or Bills Recorded"
+          description="Record a rent collection or log a utility or maintenance bill to start your ledger."
+          actionLabel="Log Utility / Expense"
+          onAction={onAddExpense}
+          icon={<FileText className="h-6 w-6 text-[#1D4ED8]" />}
+        />
+      ) : filteredLedger.length === 0 ? (
+        <EmptyState
+          headline={
+            monthFilter !== 'all' && statusFilter === 'all' && !search
+              ? `No Data for ${formatBillingCycleLabel(monthFilter)}`
+              : statusFilter === 'overdue' && !search
+                ? 'No Overdue Payments'
+                : 'No Matching Payments'
+          }
+          description={
+            monthFilter !== 'all' && statusFilter === 'all' && !search
+              ? `No rent obligations, payments, or expenses were recorded in ${formatBillingCycleLabel(monthFilter)}.`
+              : statusFilter === 'overdue' && !search
+                ? 'All tenant rent and utility dues are settled or within their grace period.'
+                : 'No payment transactions matched your active month, search, or status filter.'
+          }
+          actionLabel={monthFilter !== 'all' ? 'View All Months' : 'Reset Filters'}
+          onAction={() => {
+            setSearch('');
+            setStatusFilter('all');
+            setMonthFilter('all');
+          }}
+          icon={monthFilter !== 'all' ? <Calendar className="h-6 w-6 text-[#1D4ED8]" /> : <CheckCircle2 className="h-6 w-6" />}
+        />
+      ) : (
+        <div className="divide-y divide-[#EDF2F7] rounded-[16px] border border-[#E2E8F0] bg-white elevation-tier-1 overflow-hidden">
+          {filteredLedger.map((entry) => {
+            const unit = unitMap.get(entry.unitId);
+            const obl = entry.obligationId ? obligationMap.get(entry.obligationId) : undefined;
+            const isExpense =
+              entry.entryType === 'Maintenance Expense' || entry.entryType === 'Utility Bill';
+            const isReversalEntry = entry.entryKind === 'reversal' || entry.totalAmount < 0;
+            const isReversedOriginal = entry.receiptStatus === 'reversed';
+            const isManualUnverified =
+              entry.status === 'paid' &&
+              !isExpense &&
+              !isReversalEntry &&
+              !isReversedOriginal &&
+              (entry.verificationStatus === 'manual_unverified' ||
+                entry.mode === 'UPI' ||
+                entry.mode === 'Bank Transfer');
+            const canReverse =
+              Boolean(onReversePayment) &&
+              entry.status === 'paid' &&
+              !isExpense &&
+              !isReversalEntry &&
+              !isReversedOriginal;
+
+            return (
+              <div key={entry.id} className="px-4 py-3.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={`text-[14px] font-semibold truncate ${
+                          isReversedOriginal ? 'line-through text-[#64748B]' : 'text-[#0F172A]'
+                        }`}
+                      >
+                        {entry.tenantName}
+                      </span>
+                      {isReversalEntry ? (
+                        <span className="inline-flex items-center rounded-[6px] border border-[#FECACA] bg-[#FEF2F2] px-2 py-0.5 text-[11px] font-semibold text-[#991B1B]">
+                          Reversal Entry
+                        </span>
+                      ) : isReversedOriginal ? (
+                        <span className="inline-flex items-center rounded-[6px] border border-[#E2E8F0] bg-[#F1F4F8] px-2 py-0.5 text-[11px] font-semibold text-[#475569]">
+                          Reversed
+                        </span>
+                      ) : (
+                        <StatusBadge
+                          status={entry.status}
+                          dueInDays={unit?.dueInDays}
+                          overdueDays={unit?.overdueDays}
+                        />
+                      )}
+                      {isManualUnverified && (
+                        <span className="inline-flex items-center rounded-[6px] border border-[#E2E8F0] bg-[#F8F9FB] px-1.5 py-0.5 text-[10px] font-semibold text-[#475569]">
+                          User-Recorded · Unverified
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 text-[12px] text-[#475569] tabular-nums">
+                      {unit?.unitCode ?? 'Estate'} · {formatIndianDate(entry.date)} · {entry.mode}
+                    </div>
+                    {isExpense && entry.vendorCategory && (
+                      <div className="mt-0.5 text-[11px] font-semibold text-[#1D4ED8] truncate">
+                        Category:{' '}
+                        {entry.vendorCategory === 'Other' && entry.vendorCategoryComments
+                          ? `Other — ${entry.vendorCategoryComments}`
+                          : entry.vendorCategory}
+                      </div>
+                    )}
+                    <div className="mt-0.5 text-[11px] text-[#64748B] tabular-nums truncate">
+                      Ref: {entry.referenceId || 'Not supplied'}
+                    </div>
+                    {obl && obl.overpaymentCredit > 0 && entry.status === 'paid' && !isReversedOriginal && (
+                      <div className="mt-0.5 text-[11px] font-semibold text-[#1D4ED8] tabular-nums">
+                        Overpayment credit tracked: +{formatDisplayINR(obl.overpaymentCredit, privacyMode)}
+                      </div>
+                    )}
+                    {entry.notes && (
+                      <div className="mt-0.5 text-[11px] text-[#64748B] line-clamp-1">
+                        {entry.notes}
+                      </div>
+                    )}
+                    {(entry.receiptDocId || entry.receiptFileName) && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPrivateReceiptDoc?.(entry)}
+                        className="mt-1 inline-flex items-center gap-1 rounded-[5px] border border-[#E2E8F0] bg-[#F8F9FB] px-2 py-0.5 text-[10px] font-semibold text-[#1D4ED8] hover:bg-[#EFF6FF]"
+                      >
+                        <Paperclip className="h-3 w-3" />
+                        <span>{entry.receiptFileName ?? 'Private Receipt Attached'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <div
+                      className={`text-[15px] font-bold tabular-nums ${
+                        isExpense || isReversalEntry
+                          ? 'text-[#DC2626]'
+                          : isReversedOriginal
+                            ? 'line-through text-[#94A3B8]'
+                            : 'text-[#0F172A]'
+                      }`}
+                    >
+                      {isExpense
+                        ? `-${formatDisplayINR(entry.totalAmount, privacyMode)}`
+                        : entry.totalAmount < 0
+                          ? `-${formatDisplayINR(Math.abs(entry.totalAmount), privacyMode)}`
+                          : formatDisplayINR(entry.totalAmount, privacyMode)}
+                    </div>
+                    <div className="mt-2 flex items-center justify-end gap-1.5">
+                      {entry.status !== 'paid' && unit ? (
+                        <button
+                          type="button"
+                          onClick={() => onRecordForUnit(unit)}
+                          className="inline-flex h-10 items-center rounded-[8px] bg-[#1D4ED8] px-3.5 text-[12px] font-semibold text-white hover:bg-[#1E40AF] transition-colors"
+                        >
+                          Record
+                        </button>
+                      ) : (
+                        <>
+                          {canReverse && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReversingId(reversingId === entry.id ? null : entry.id);
+                                setReverseReason('');
+                              }}
+                              className="inline-flex h-10 items-center rounded-[8px] border border-[#FECACA] bg-white px-2.5 text-[12px] font-semibold text-[#DC2626] hover:bg-[#FEF2F2] transition-colors"
+                            >
+                              Reverse
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onViewReceipt(entry)}
+                            className="inline-flex h-10 items-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] transition-colors"
+                          >
+                            <FileText className="h-3.5 w-3.5 text-[#475569]" />
+                            <span>Receipt</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {reversingId === entry.id && onReversePayment && (
+                  <div className="mt-3 rounded-[10px] border border-[#FECACA] bg-[#FEF2F2] p-3 space-y-2">
+                    <div className="text-[12px] font-semibold text-[#991B1B]">
+                      Create Immutable Reversal Entry
+                    </div>
+                    <input
+                      type="text"
+                      value={reverseReason}
+                      onChange={(e) => setReverseReason(e.target.value)}
+                      placeholder="Reason (e.g. Cheque bounce / wrong unit)"
+                      className="h-10 w-full rounded-[8px] border border-[#FECACA] bg-white px-3 text-[13px] text-[#0F172A]"
+                    />
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isReversing}
+                        onClick={() => setReversingId(null)}
+                        className="h-9 flex-1 rounded-[8px] border border-[#E2E8F0] bg-white text-[12px] font-semibold text-[#475569] disabled:opacity-60"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isReversing || !reverseReason.trim()}
+                        onClick={async () => {
+                          if (!reverseReason.trim() || isReversing) return;
+                          setIsReversing(true);
+                          try {
+                            await onReversePayment(entry, reverseReason.trim());
+                            setReversingId(null);
+                            setReverseReason('');
+                          } catch {
+                            // Parent toast shows error; keep form open
+                          } finally {
+                            setIsReversing(false);
+                          }
+                        }}
+                        className="h-9 flex-1 rounded-[8px] bg-[#DC2626] text-[12px] font-semibold text-white disabled:opacity-60"
+                      >
+                        {isReversing ? 'Posting...' : 'Post Reversal'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

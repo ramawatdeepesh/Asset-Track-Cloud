@@ -1,0 +1,745 @@
+Build me an app with screens that look like this. You can hotlink images from the html
+
+---
+name: Asset Track
+colors:
+  surface: '#faf8ff'
+  surface-dim: '#d2d9f4'
+  surface-bright: '#faf8ff'
+  surface-container-lowest: '#ffffff'
+  surface-container-low: '#f2f3ff'
+  surface-container: '#eaedff'
+  surface-container-high: '#e2e7ff'
+  surface-container-highest: '#dae2fd'
+  on-surface: '#131b2e'
+  on-surface-variant: '#434655'
+  inverse-surface: '#283044'
+  inverse-on-surface: '#eef0ff'
+  outline: '#747686'
+  outline-variant: '#c4c5d7'
+  surface-tint: '#2151da'
+  primary: '#0037b0'
+  on-primary: '#ffffff'
+  primary-container: '#1d4ed8'
+  on-primary-container: '#cad3ff'
+  inverse-primary: '#b7c4ff'
+  secondary: '#006c4a'
+  on-secondary: '#ffffff'
+  secondary-container: '#82f5c1'
+  on-secondary-container: '#00714e'
+  tertiary: '#6b3700'
+  on-tertiary: '#ffffff'
+  tertiary-container: '#8d4b00'
+  on-tertiary-container: '#ffcba3'
+  error: '#ba1a1a'
+  on-error: '#ffffff'
+  error-container: '#ffdad6'
+  on-error-container: '#93000a'
+  primary-fixed: '#dce1ff'
+  primary-fixed-dim: '#b7c4ff'
+  on-primary-fixed: '#001551'
+  on-primary-fixed-variant: '#0039b5'
+  secondary-fixed: '#85f8c4'
+  secondary-fixed-dim: '#68dba9'
+  on-secondary-fixed: '#002114'
+  on-secondary-fixed-variant: '#005137'
+  tertiary-fixed: '#ffdcc3'
+  tertiary-fixed-dim: '#ffb77d'
+  on-tertiary-fixed: '#2f1500'
+  on-tertiary-fixed-variant: '#6e3900'
+  background: '#faf8ff'
+  on-background: '#131b2e'
+  surface-variant: '#dae2fd'
+typography:
+  display-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 32px
+    fontWeight: '700'
+    lineHeight: 40px
+    letterSpacing: -0.02em
+  display-lg-mobile:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 26px
+    fontWeight: '700'
+    lineHeight: 34px
+    letterSpacing: -0.015em
+  headline-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 24px
+    fontWeight: '600'
+    lineHeight: 32px
+    letterSpacing: -0.01em
+  headline-md:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 20px
+    fontWeight: '600'
+    lineHeight: 28px
+    letterSpacing: -0.01em
+  headline-sm:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 18px
+    fontWeight: '600'
+    lineHeight: 24px
+  body-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 16px
+    fontWeight: '400'
+    lineHeight: 24px
+  body-md:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 14px
+    fontWeight: '400'
+    lineHeight: 20px
+  body-sm:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 13px
+    fontWeight: '400'
+    lineHeight: 18px
+  label-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 14px
+    fontWeight: '600'
+    lineHeight: 20px
+  label-md:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 12px
+    fontWeight: '600'
+    lineHeight: 16px
+    letterSpacing: 0.02em
+  label-sm:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 11px
+    fontWeight: '600'
+    lineHeight: 14px
+    letterSpacing: 0.04em
+  currency-stat:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 28px
+    fontWeight: '700'
+    lineHeight: 36px
+    letterSpacing: -0.02em
+rounded:
+  sm: 0.25rem
+  DEFAULT: 0.5rem
+  md: 0.75rem
+  lg: 1rem
+  xl: 1.5rem
+  full: 9999px
+spacing:
+  gutter: 1rem
+  margin: 1rem
+  space-2xs: 0.25rem
+  space-xs: 0.5rem
+  space-sm: 0.75rem
+  space-md: 1rem
+  space-lg: 1.25rem
+  space-xl: 1.5rem
+  space-2xl: 2rem
+---
+
+## Brand & Style
+
+This design system is engineered for landlords, property owners, and estate managers across India’s rapidly urbanizing markets (Bengaluru, Mumbai, Delhi-NCR, Hyderabad, Pune). It delivers absolute clarity, emotional reassurance, and effortless utility. Managing rental yields, security deposits, utility collections, and tenant turnover requires an interface that commands financial authority while eliminating operational friction.
+
+### Design Movement: Modern Functional Minimalism
+The visual language merges high-density enterprise precision with modern consumer minimalism:
+- **Atmosphere:** Clean, airy, disciplined, and calm. High white space allocation offsets dense numerical ledgers.
+- **Trust Metaphors:** Deep navy typography anchor figures with institutional weight, while surgical indigo accents drive action without visual clutter.
+- **Regional Ergonomics:** Optimized specifically as a Progressive Web App (PWA) with native mobile parity—designed around 390px reference widths, thumb-zone primary interactions, persistent bottom action sheets, and tactile feedback patterns.
+- **Data Confidence:** Metrics and Indian numbering formats (`₹1,85,000`) take precedence over ornamental graphics. Statuses are instantly recognizable through subdued pastels paired with high-contrast text badges.
+
+## Colors
+
+The palette balances institutional blue with high-visibility contextual feedback states. The default mode is clean light mode, reflecting pristine physical lease documentation.
+
+### Palette Architecture
+- **Primary Brand Anchor (`#1D4ED8`):** Royal Indigo. Used for primary calls-to-action, key active indicators, and critical navigational highlights.
+- **Surfaces & Canvas:**
+  - Base Canvas: `#FFFFFF`
+  - Subtle Surface Tier 1: `#F8F9FB` (Background canvas for viewports)
+  - Surface Tier 2: `#F1F4F8` (Pills, nested panels, input fills)
+- **Typography & Neutrals:**
+  - Primary Text: `#0F172A` (Deep Slate Navy; ensures WCAG AAA contrast against white surfaces)
+  - Secondary Text: `#475569` (Slate Grey; secondary descriptions and meta fields)
+  - Muted / Placeholder Text: `#94A3B8` (Soft Slate; inactive elements and field labels)
+  - Borders & Dividers: `#E2E8F0` (Default perimeter line), `#EDF2F7` (Secondary inner dividers)
+- **Status & Fiscal Semantics:**
+  - **Success / Received (`#059669`):** Surface `#ECFDF5`, Border `#A7F3D0`. Indicates settled rent, active tenancies, cleared checks.
+  - **Warning / Pending (`#D97706`):** Surface `#FFFBEB`, Border `#FDE68A`. Indicates rent due within 3-5 days, lease expiring soon.
+  - **Critical / Overdue (`#DC2626`):** Surface `#FEF2F2`, Border `#FECACA`. Indicates delayed payments, escalated disputes, vacant loss days.
+
+## Typography
+
+The design system employs **Plus Jakarta Sans** across all levels. Its balanced geometric construction and tall x-height provide exceptional legibility on compact mobile glass screens while rendering numeric tabular figures crisply.
+
+### Financial Formatting Standards
+- **Lakhs & Crores Separators:** Financial numerals must adhere strictly to Indian grouping conventions: `₹X,XX,XXX.XX` (e.g., `₹12,45,000`, `₹45,500`).
+- **Currency Glyphs:** The Indian Rupee symbol (`₹`) is explicitly styled at the same font weight or one step lighter than the trailing integer to prevent visual top-heaviness.
+- **Tabular Figures:** All financial tables, rent balances, and phone lists must activate OpenType tabular numbers (`tnum`) to ensure strict decimal and column alignment.
+
+## Layout & Spacing
+
+The layout model is anchored on an 8-point base grid (subdivided into 4px increments for precise label and chip alignment).
+
+### Mobile PWA Layout Rules
+- **Canvas Boundaries:** Phone viewports (target baseline: 390px) use fixed outer margins of `16px` (`1rem`). Desktop and tablet administration dashboards scale within a 12-column responsive fluid grid maxing out at `1280px` centered.
+- **Touch Target Threshold:** All tap boundaries (bottom navigation, list rows, button icons, dropdown triggers) enforce a strict minimum footprint of `44px × 44px`.
+- **Viewport Safe Areas:**
+  - **Top App Bar:** `56px` height + `env(safe-area-inset-top)`.
+  - **Bottom Tab Bar:** `64px` height + `env(safe-area-inset-bottom)`.
+  - Content containers must allocate `calc(64px + env(safe-area-inset-bottom) + 1rem)` bottom clearance to prevent FAB or sheet obstruction.
+
+## Elevation & Depth
+
+Visual hierarchy is communicated through subtle ambient elevation paired with low-contrast structural borders. Deep, muddy shadows are strictly avoided to maintain a light, paper-like feel.
+
+### Elevation Tiers
+- **Tier 0 (Flat Ground):** Base canvas (`#F8F9FB`). Zero elevation.
+- **Tier 1 (Surface Cards & Tiles):** Background `#FFFFFF`, bordered with `1px solid #E2E8F0`. Shadow: `0px 1px 3px rgba(15, 23, 42, 0.04), 0px 1px 2px rgba(15, 23, 42, 0.02)`.
+- **Tier 2 (Sticky Headers & Active Controls):** Background `#FFFFFF` with 95% opacity and `backdrop-filter: blur(8px)`. Shadow: `0px 4px 6px -1px rgba(15, 23, 42, 0.05), 0px 2px 4px -2px rgba(15, 23, 42, 0.03)`.
+- **Tier 3 (Floating Action Buttons & Popovers):** Shadow: `0px 10px 15px -3px rgba(15, 23, 42, 0.08), 0px 4px 6px -4px rgba(15, 23, 42, 0.03)`.
+- **Tier 4 (Bottom Sheets, Dialogs & Overlays):** Modal scrim `#0F172A` at 40% opacity. Sheet shadow: `0px -8px 24px -4px rgba(15, 23, 42, 0.12)`.
+
+## Shapes
+
+The design system uses moderate roundedness (`0.5rem` / `8px` base) to project approachable professionalism without skewing overly playful.
+
+### Corner Radius Tokens
+- **Micro (`4px` / `0.25rem`):** Checkboxes, tags, mini status indicators.
+- **Default (`8px` / `0.5rem`):** Buttons, standard text fields, dropdown trigger targets, metric tiles.
+- **Large (`16px` / `1rem`):** High-level summary cards, property profile banners, grouped list containers.
+- **Pill (`9999px`):** Status badges, dynamic filter chips, action pills.
+- **Top-Only Sheet Curvature (`16px 16px 0 0`):** Applied exclusively to mobile slide-up sheets.
+
+## Components
+
+### Buttons
+- **Primary:** Solid `#1D4ED8`, text `#FFFFFF`, font-weight 600. Height `48px` on mobile, `40px` on desktop. Pressed state transitions to `#1E40AF`.
+- **Secondary:** Surface `#FFFFFF`, border `1px solid #E2E8F0`, text `#0F172A`. Hover: `#F8F9FB`.
+- **Ghost:** Borderless, text `#1D4ED8`, hover surface `#EFF6FF`.
+- **Destructive:** Solid `#DC2626` or outlined in `#FECACA` with text `#DC2626`.
+- **Loading State:** Text replaced by an indeterminate 18px spinner; button width locked to avoid layout shift; `pointer-events: none`.
+- **Disabled State:** Background `#F1F4F8`, text `#94A3B8`, border `none`, cursor `not-allowed`.
+
+### Form Elements & Inputs
+- **Text & Numeric Inputs:** Height `48px`. Background `#FFFFFF`, border `1px solid #E2E8F0`, padding `0 16px`. Active focus state triggers `2px solid #1D4ED8` with a `2px` outer glow in `rgba(29, 78, 216, 0.12)`.
+- **Indian Phone Number Field:** Fixed `+91` country code prefix block anchored with a vertical separator (`#E2E8F0`) before a 10-digit formatted entry (`XXXXX XXXXX`).
+- **Currency Field:** Permanent prefix `₹` styled in `#64748B`. Auto-formats on blur with Indian comma notation.
+- **Date Pickers:** Native touch pickers for mobile PWA integration; custom bottom-sheet calendar for desktop overrides.
+
+### Status Badges
+- **General Construction:** Height `24px`, padding `2px 10px`, border radius `9999px`, font size `12px`, font-weight `600`.
+- **Paid / Active:** Text `#065F46`, background `#ECFDF5`, border `1px solid #A7F3D0`.
+- **Due in X Days:** Text `#92400E`, background `#FFFBEB`, border `1px solid #FDE68A`.
+- **Overdue:** Text `#991B1B`, background `#FEF2F2`, border `1px solid #FECACA`.
+- **Vacant:** Text `#475569`, background `#F1F4F8`, border `1px solid #E2E8F0`.
+
+### Cards & Metric Tiles
+- **Property Summary Tile:** White container, `16px` padding, `1px solid #E2E8F0` border. Displays unit title, tenant name, monthly collection status, and inline call action icon (+91 quick dial / WhatsApp shortcut).
+- **Yield / Metric Card:** Surface `#FFFFFF`. Houses headline label in slate (`#64748B`), bold numeric value (`currency-stat`), and an inline micro trend chip (+4.2% YoY).
+
+### Mobile Bottom Sheets & Dialogs
+- **Bottom Action Sheet:** Swipes up from bottom; includes a centralized drag handle (`36px × 4px`, `#CBD5E1`) placed `8px` from the top edge. Sheet height capped at `88vh`.
+- **Feedback Toasts:** Floating capsules anchored at `bottom: calc(72px + env(safe-area-inset-bottom))`, dark slate `#0F172A` background, `#FFFFFF` text, subtle elevation (Tier 3).
+
+### State Management Components
+- **Empty States:** Clean, line-drawn icon in `#94A3B8`, clear headline (`No Overdue Payments`), supporting explanation, and single primary CTA.
+- **Loading Skeletons:** Animated pulse background transitioning smoothly between `#F1F4F8` and `#E2E8F0` with matching border radiuses.
+
+Build me an app with screens that look like this. You can hotlink images from the html
+
+---
+name: Asset Track
+colors:
+  surface: '#faf8ff'
+  surface-dim: '#d2d9f4'
+  surface-bright: '#faf8ff'
+  surface-container-lowest: '#ffffff'
+  surface-container-low: '#f2f3ff'
+  surface-container: '#eaedff'
+  surface-container-high: '#e2e7ff'
+  surface-container-highest: '#dae2fd'
+  on-surface: '#131b2e'
+  on-surface-variant: '#434655'
+  inverse-surface: '#283044'
+  inverse-on-surface: '#eef0ff'
+  outline: '#747686'
+  outline-variant: '#c4c5d7'
+  surface-tint: '#2151da'
+  primary: '#0037b0'
+  on-primary: '#ffffff'
+  primary-container: '#1d4ed8'
+  on-primary-container: '#cad3ff'
+  inverse-primary: '#b7c4ff'
+  secondary: '#006c4a'
+  on-secondary: '#ffffff'
+  secondary-container: '#82f5c1'
+  on-secondary-container: '#00714e'
+  tertiary: '#6b3700'
+  on-tertiary: '#ffffff'
+  tertiary-container: '#8d4b00'
+  on-tertiary-container: '#ffcba3'
+  error: '#ba1a1a'
+  on-error: '#ffffff'
+  error-container: '#ffdad6'
+  on-error-container: '#93000a'
+  primary-fixed: '#dce1ff'
+  primary-fixed-dim: '#b7c4ff'
+  on-primary-fixed: '#001551'
+  on-primary-fixed-variant: '#0039b5'
+  secondary-fixed: '#85f8c4'
+  secondary-fixed-dim: '#68dba9'
+  on-secondary-fixed: '#002114'
+  on-secondary-fixed-variant: '#005137'
+  tertiary-fixed: '#ffdcc3'
+  tertiary-fixed-dim: '#ffb77d'
+  on-tertiary-fixed: '#2f1500'
+  on-tertiary-fixed-variant: '#6e3900'
+  background: '#faf8ff'
+  on-background: '#131b2e'
+  surface-variant: '#dae2fd'
+typography:
+  display-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 32px
+    fontWeight: '700'
+    lineHeight: 40px
+    letterSpacing: -0.02em
+  display-lg-mobile:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 26px
+    fontWeight: '700'
+    lineHeight: 34px
+    letterSpacing: -0.015em
+  headline-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 24px
+    fontWeight: '600'
+    lineHeight: 32px
+    letterSpacing: -0.01em
+  headline-md:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 20px
+    fontWeight: '600'
+    lineHeight: 28px
+    letterSpacing: -0.01em
+  headline-sm:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 18px
+    fontWeight: '600'
+    lineHeight: 24px
+  body-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 16px
+    fontWeight: '400'
+    lineHeight: 24px
+  body-md:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 14px
+    fontWeight: '400'
+    lineHeight: 20px
+  body-sm:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 13px
+    fontWeight: '400'
+    lineHeight: 18px
+  label-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 14px
+    fontWeight: '600'
+    lineHeight: 20px
+  label-md:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 12px
+    fontWeight: '600'
+    lineHeight: 16px
+    letterSpacing: 0.02em
+  label-sm:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 11px
+    fontWeight: '600'
+    lineHeight: 14px
+    letterSpacing: 0.04em
+  currency-stat:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 28px
+    fontWeight: '700'
+    lineHeight: 36px
+    letterSpacing: -0.02em
+rounded:
+  sm: 0.25rem
+  DEFAULT: 0.5rem
+  md: 0.75rem
+  lg: 1rem
+  xl: 1.5rem
+  full: 9999px
+spacing:
+  gutter: 1rem
+  margin: 1rem
+  space-2xs: 0.25rem
+  space-xs: 0.5rem
+  space-sm: 0.75rem
+  space-md: 1rem
+  space-lg: 1.25rem
+  space-xl: 1.5rem
+  space-2xl: 2rem
+---
+
+## Brand & Style
+
+This design system is engineered for landlords, property owners, and estate managers across India’s rapidly urbanizing markets (Bengaluru, Mumbai, Delhi-NCR, Hyderabad, Pune). It delivers absolute clarity, emotional reassurance, and effortless utility. Managing rental yields, security deposits, utility collections, and tenant turnover requires an interface that commands financial authority while eliminating operational friction.
+
+### Design Movement: Modern Functional Minimalism
+The visual language merges high-density enterprise precision with modern consumer minimalism:
+- **Atmosphere:** Clean, airy, disciplined, and calm. High white space allocation offsets dense numerical ledgers.
+- **Trust Metaphors:** Deep navy typography anchor figures with institutional weight, while surgical indigo accents drive action without visual clutter.
+- **Regional Ergonomics:** Optimized specifically as a Progressive Web App (PWA) with native mobile parity—designed around 390px reference widths, thumb-zone primary interactions, persistent bottom action sheets, and tactile feedback patterns.
+- **Data Confidence:** Metrics and Indian numbering formats (`₹1,85,000`) take precedence over ornamental graphics. Statuses are instantly recognizable through subdued pastels paired with high-contrast text badges.
+
+## Colors
+
+The palette balances institutional blue with high-visibility contextual feedback states. The default mode is clean light mode, reflecting pristine physical lease documentation.
+
+### Palette Architecture
+- **Primary Brand Anchor (`#1D4ED8`):** Royal Indigo. Used for primary calls-to-action, key active indicators, and critical navigational highlights.
+- **Surfaces & Canvas:**
+  - Base Canvas: `#FFFFFF`
+  - Subtle Surface Tier 1: `#F8F9FB` (Background canvas for viewports)
+  - Surface Tier 2: `#F1F4F8` (Pills, nested panels, input fills)
+- **Typography & Neutrals:**
+  - Primary Text: `#0F172A` (Deep Slate Navy; ensures WCAG AAA contrast against white surfaces)
+  - Secondary Text: `#475569` (Slate Grey; secondary descriptions and meta fields)
+  - Muted / Placeholder Text: `#94A3B8` (Soft Slate; inactive elements and field labels)
+  - Borders & Dividers: `#E2E8F0` (Default perimeter line), `#EDF2F7` (Secondary inner dividers)
+- **Status & Fiscal Semantics:**
+  - **Success / Received (`#059669`):** Surface `#ECFDF5`, Border `#A7F3D0`. Indicates settled rent, active tenancies, cleared checks.
+  - **Warning / Pending (`#D97706`):** Surface `#FFFBEB`, Border `#FDE68A`. Indicates rent due within 3-5 days, lease expiring soon.
+  - **Critical / Overdue (`#DC2626`):** Surface `#FEF2F2`, Border `#FECACA`. Indicates delayed payments, escalated disputes, vacant loss days.
+
+## Typography
+
+The design system employs **Plus Jakarta Sans** across all levels. Its balanced geometric construction and tall x-height provide exceptional legibility on compact mobile glass screens while rendering numeric tabular figures crisply.
+
+### Financial Formatting Standards
+- **Lakhs & Crores Separators:** Financial numerals must adhere strictly to Indian grouping conventions: `₹X,XX,XXX.XX` (e.g., `₹12,45,000`, `₹45,500`).
+- **Currency Glyphs:** The Indian Rupee symbol (`₹`) is explicitly styled at the same font weight or one step lighter than the trailing integer to prevent visual top-heaviness.
+- **Tabular Figures:** All financial tables, rent balances, and phone lists must activate OpenType tabular numbers (`tnum`) to ensure strict decimal and column alignment.
+
+## Layout & Spacing
+
+The layout model is anchored on an 8-point base grid (subdivided into 4px increments for precise label and chip alignment).
+
+### Mobile PWA Layout Rules
+- **Canvas Boundaries:** Phone viewports (target baseline: 390px) use fixed outer margins of `16px` (`1rem`). Desktop and tablet administration dashboards scale within a 12-column responsive fluid grid maxing out at `1280px` centered.
+- **Touch Target Threshold:** All tap boundaries (bottom navigation, list rows, button icons, dropdown triggers) enforce a strict minimum footprint of `44px × 44px`.
+- **Viewport Safe Areas:**
+  - **Top App Bar:** `56px` height + `env(safe-area-inset-top)`.
+  - **Bottom Tab Bar:** `64px` height + `env(safe-area-inset-bottom)`.
+  - Content containers must allocate `calc(64px + env(safe-area-inset-bottom) + 1rem)` bottom clearance to prevent FAB or sheet obstruction.
+
+## Elevation & Depth
+
+Visual hierarchy is communicated through subtle ambient elevation paired with low-contrast structural borders. Deep, muddy shadows are strictly avoided to maintain a light, paper-like feel.
+
+### Elevation Tiers
+- **Tier 0 (Flat Ground):** Base canvas (`#F8F9FB`). Zero elevation.
+- **Tier 1 (Surface Cards & Tiles):** Background `#FFFFFF`, bordered with `1px solid #E2E8F0`. Shadow: `0px 1px 3px rgba(15, 23, 42, 0.04), 0px 1px 2px rgba(15, 23, 42, 0.02)`.
+- **Tier 2 (Sticky Headers & Active Controls):** Background `#FFFFFF` with 95% opacity and `backdrop-filter: blur(8px)`. Shadow: `0px 4px 6px -1px rgba(15, 23, 42, 0.05), 0px 2px 4px -2px rgba(15, 23, 42, 0.03)`.
+- **Tier 3 (Floating Action Buttons & Popovers):** Shadow: `0px 10px 15px -3px rgba(15, 23, 42, 0.08), 0px 4px 6px -4px rgba(15, 23, 42, 0.03)`.
+- **Tier 4 (Bottom Sheets, Dialogs & Overlays):** Modal scrim `#0F172A` at 40% opacity. Sheet shadow: `0px -8px 24px -4px rgba(15, 23, 42, 0.12)`.
+
+## Shapes
+
+The design system uses moderate roundedness (`0.5rem` / `8px` base) to project approachable professionalism without skewing overly playful.
+
+### Corner Radius Tokens
+- **Micro (`4px` / `0.25rem`):** Checkboxes, tags, mini status indicators.
+- **Default (`8px` / `0.5rem`):** Buttons, standard text fields, dropdown trigger targets, metric tiles.
+- **Large (`16px` / `1rem`):** High-level summary cards, property profile banners, grouped list containers.
+- **Pill (`9999px`):** Status badges, dynamic filter chips, action pills.
+- **Top-Only Sheet Curvature (`16px 16px 0 0`):** Applied exclusively to mobile slide-up sheets.
+
+## Components
+
+### Buttons
+- **Primary:** Solid `#1D4ED8`, text `#FFFFFF`, font-weight 600. Height `48px` on mobile, `40px` on desktop. Pressed state transitions to `#1E40AF`.
+- **Secondary:** Surface `#FFFFFF`, border `1px solid #E2E8F0`, text `#0F172A`. Hover: `#F8F9FB`.
+- **Ghost:** Borderless, text `#1D4ED8`, hover surface `#EFF6FF`.
+- **Destructive:** Solid `#DC2626` or outlined in `#FECACA` with text `#DC2626`.
+- **Loading State:** Text replaced by an indeterminate 18px spinner; button width locked to avoid layout shift; `pointer-events: none`.
+- **Disabled State:** Background `#F1F4F8`, text `#94A3B8`, border `none`, cursor `not-allowed`.
+
+### Form Elements & Inputs
+- **Text & Numeric Inputs:** Height `48px`. Background `#FFFFFF`, border `1px solid #E2E8F0`, padding `0 16px`. Active focus state triggers `2px solid #1D4ED8` with a `2px` outer glow in `rgba(29, 78, 216, 0.12)`.
+- **Indian Phone Number Field:** Fixed `+91` country code prefix block anchored with a vertical separator (`#E2E8F0`) before a 10-digit formatted entry (`XXXXX XXXXX`).
+- **Currency Field:** Permanent prefix `₹` styled in `#64748B`. Auto-formats on blur with Indian comma notation.
+- **Date Pickers:** Native touch pickers for mobile PWA integration; custom bottom-sheet calendar for desktop overrides.
+
+### Status Badges
+- **General Construction:** Height `24px`, padding `2px 10px`, border radius `9999px`, font size `12px`, font-weight `600`.
+- **Paid / Active:** Text `#065F46`, background `#ECFDF5`, border `1px solid #A7F3D0`.
+- **Due in X Days:** Text `#92400E`, background `#FFFBEB`, border `1px solid #FDE68A`.
+- **Overdue:** Text `#991B1B`, background `#FEF2F2`, border `1px solid #FECACA`.
+- **Vacant:** Text `#475569`, background `#F1F4F8`, border `1px solid #E2E8F0`.
+
+### Cards & Metric Tiles
+- **Property Summary Tile:** White container, `16px` padding, `1px solid #E2E8F0` border. Displays unit title, tenant name, monthly collection status, and inline call action icon (+91 quick dial / WhatsApp shortcut).
+- **Yield / Metric Card:** Surface `#FFFFFF`. Houses headline label in slate (`#64748B`), bold numeric value (`currency-stat`), and an inline micro trend chip (+4.2% YoY).
+
+### Mobile Bottom Sheets & Dialogs
+- **Bottom Action Sheet:** Swipes up from bottom; includes a centralized drag handle (`36px × 4px`, `#CBD5E1`) placed `8px` from the top edge. Sheet height capped at `88vh`.
+- **Feedback Toasts:** Floating capsules anchored at `bottom: calc(72px + env(safe-area-inset-bottom))`, dark slate `#0F172A` background, `#FFFFFF` text, subtle elevation (Tier 3).
+
+### State Management Components
+- **Empty States:** Clean, line-drawn icon in `#94A3B8`, clear headline (`No Overdue Payments`), supporting explanation, and single primary CTA.
+- **Loading Skeletons:** Animated pulse background transitioning smoothly between `#F1F4F8` and `#E2E8F0` with matching border radiuses.
+
+
+Build me an app with screens that look like this. You can hotlink images from the html
+
+---
+name: Asset Track
+colors:
+  surface: '#faf8ff'
+  surface-dim: '#d2d9f4'
+  surface-bright: '#faf8ff'
+  surface-container-lowest: '#ffffff'
+  surface-container-low: '#f2f3ff'
+  surface-container: '#eaedff'
+  surface-container-high: '#e2e7ff'
+  surface-container-highest: '#dae2fd'
+  on-surface: '#131b2e'
+  on-surface-variant: '#434655'
+  inverse-surface: '#283044'
+  inverse-on-surface: '#eef0ff'
+  outline: '#747686'
+  outline-variant: '#c4c5d7'
+  surface-tint: '#2151da'
+  primary: '#0037b0'
+  on-primary: '#ffffff'
+  primary-container: '#1d4ed8'
+  on-primary-container: '#cad3ff'
+  inverse-primary: '#b7c4ff'
+  secondary: '#006c4a'
+  on-secondary: '#ffffff'
+  secondary-container: '#82f5c1'
+  on-secondary-container: '#00714e'
+  tertiary: '#6b3700'
+  on-tertiary: '#ffffff'
+  tertiary-container: '#8d4b00'
+  on-tertiary-container: '#ffcba3'
+  error: '#ba1a1a'
+  on-error: '#ffffff'
+  error-container: '#ffdad6'
+  on-error-container: '#93000a'
+  primary-fixed: '#dce1ff'
+  primary-fixed-dim: '#b7c4ff'
+  on-primary-fixed: '#001551'
+  on-primary-fixed-variant: '#0039b5'
+  secondary-fixed: '#85f8c4'
+  secondary-fixed-dim: '#68dba9'
+  on-secondary-fixed: '#002114'
+  on-secondary-fixed-variant: '#005137'
+  tertiary-fixed: '#ffdcc3'
+  tertiary-fixed-dim: '#ffb77d'
+  on-tertiary-fixed: '#2f1500'
+  on-tertiary-fixed-variant: '#6e3900'
+  background: '#faf8ff'
+  on-background: '#131b2e'
+  surface-variant: '#dae2fd'
+typography:
+  display-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 32px
+    fontWeight: '700'
+    lineHeight: 40px
+    letterSpacing: -0.02em
+  display-lg-mobile:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 26px
+    fontWeight: '700'
+    lineHeight: 34px
+    letterSpacing: -0.015em
+  headline-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 24px
+    fontWeight: '600'
+    lineHeight: 32px
+    letterSpacing: -0.01em
+  headline-md:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 20px
+    fontWeight: '600'
+    lineHeight: 28px
+    letterSpacing: -0.01em
+  headline-sm:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 18px
+    fontWeight: '600'
+    lineHeight: 24px
+  body-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 16px
+    fontWeight: '400'
+    lineHeight: 24px
+  body-md:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 14px
+    fontWeight: '400'
+    lineHeight: 20px
+  body-sm:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 13px
+    fontWeight: '400'
+    lineHeight: 18px
+  label-lg:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 14px
+    fontWeight: '600'
+    lineHeight: 20px
+  label-md:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 12px
+    fontWeight: '600'
+    lineHeight: 16px
+    letterSpacing: 0.02em
+  label-sm:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 11px
+    fontWeight: '600'
+    lineHeight: 14px
+    letterSpacing: 0.04em
+  currency-stat:
+    fontFamily: Plus Jakarta Sans
+    fontSize: 28px
+    fontWeight: '700'
+    lineHeight: 36px
+    letterSpacing: -0.02em
+rounded:
+  sm: 0.25rem
+  DEFAULT: 0.5rem
+  md: 0.75rem
+  lg: 1rem
+  xl: 1.5rem
+  full: 9999px
+spacing:
+  gutter: 1rem
+  margin: 1rem
+  space-2xs: 0.25rem
+  space-xs: 0.5rem
+  space-sm: 0.75rem
+  space-md: 1rem
+  space-lg: 1.25rem
+  space-xl: 1.5rem
+  space-2xl: 2rem
+---
+
+## Brand & Style
+
+This design system is engineered for landlords, property owners, and estate managers across India’s rapidly urbanizing markets (Bengaluru, Mumbai, Delhi-NCR, Hyderabad, Pune). It delivers absolute clarity, emotional reassurance, and effortless utility. Managing rental yields, security deposits, utility collections, and tenant turnover requires an interface that commands financial authority while eliminating operational friction.
+
+### Design Movement: Modern Functional Minimalism
+The visual language merges high-density enterprise precision with modern consumer minimalism:
+- **Atmosphere:** Clean, airy, disciplined, and calm. High white space allocation offsets dense numerical ledgers.
+- **Trust Metaphors:** Deep navy typography anchor figures with institutional weight, while surgical indigo accents drive action without visual clutter.
+- **Regional Ergonomics:** Optimized specifically as a Progressive Web App (PWA) with native mobile parity—designed around 390px reference widths, thumb-zone primary interactions, persistent bottom action sheets, and tactile feedback patterns.
+- **Data Confidence:** Metrics and Indian numbering formats (`₹1,85,000`) take precedence over ornamental graphics. Statuses are instantly recognizable through subdued pastels paired with high-contrast text badges.
+
+## Colors
+
+The palette balances institutional blue with high-visibility contextual feedback states. The default mode is clean light mode, reflecting pristine physical lease documentation.
+
+### Palette Architecture
+- **Primary Brand Anchor (`#1D4ED8`):** Royal Indigo. Used for primary calls-to-action, key active indicators, and critical navigational highlights.
+- **Surfaces & Canvas:**
+  - Base Canvas: `#FFFFFF`
+  - Subtle Surface Tier 1: `#F8F9FB` (Background canvas for viewports)
+  - Surface Tier 2: `#F1F4F8` (Pills, nested panels, input fills)
+- **Typography & Neutrals:**
+  - Primary Text: `#0F172A` (Deep Slate Navy; ensures WCAG AAA contrast against white surfaces)
+  - Secondary Text: `#475569` (Slate Grey; secondary descriptions and meta fields)
+  - Muted / Placeholder Text: `#94A3B8` (Soft Slate; inactive elements and field labels)
+  - Borders & Dividers: `#E2E8F0` (Default perimeter line), `#EDF2F7` (Secondary inner dividers)
+- **Status & Fiscal Semantics:**
+  - **Success / Received (`#059669`):** Surface `#ECFDF5`, Border `#A7F3D0`. Indicates settled rent, active tenancies, cleared checks.
+  - **Warning / Pending (`#D97706`):** Surface `#FFFBEB`, Border `#FDE68A`. Indicates rent due within 3-5 days, lease expiring soon.
+  - **Critical / Overdue (`#DC2626`):** Surface `#FEF2F2`, Border `#FECACA`. Indicates delayed payments, escalated disputes, vacant loss days.
+
+## Typography
+
+The design system employs **Plus Jakarta Sans** across all levels. Its balanced geometric construction and tall x-height provide exceptional legibility on compact mobile glass screens while rendering numeric tabular figures crisply.
+
+### Financial Formatting Standards
+- **Lakhs & Crores Separators:** Financial numerals must adhere strictly to Indian grouping conventions: `₹X,XX,XXX.XX` (e.g., `₹12,45,000`, `₹45,500`).
+- **Currency Glyphs:** The Indian Rupee symbol (`₹`) is explicitly styled at the same font weight or one step lighter than the trailing integer to prevent visual top-heaviness.
+- **Tabular Figures:** All financial tables, rent balances, and phone lists must activate OpenType tabular numbers (`tnum`) to ensure strict decimal and column alignment.
+
+## Layout & Spacing
+
+The layout model is anchored on an 8-point base grid (subdivided into 4px increments for precise label and chip alignment).
+
+### Mobile PWA Layout Rules
+- **Canvas Boundaries:** Phone viewports (target baseline: 390px) use fixed outer margins of `16px` (`1rem`). Desktop and tablet administration dashboards scale within a 12-column responsive fluid grid maxing out at `1280px` centered.
+- **Touch Target Threshold:** All tap boundaries (bottom navigation, list rows, button icons, dropdown triggers) enforce a strict minimum footprint of `44px × 44px`.
+- **Viewport Safe Areas:**
+  - **Top App Bar:** `56px` height + `env(safe-area-inset-top)`.
+  - **Bottom Tab Bar:** `64px` height + `env(safe-area-inset-bottom)`.
+  - Content containers must allocate `calc(64px + env(safe-area-inset-bottom) + 1rem)` bottom clearance to prevent FAB or sheet obstruction.
+
+## Elevation & Depth
+
+Visual hierarchy is communicated through subtle ambient elevation paired with low-contrast structural borders. Deep, muddy shadows are strictly avoided to maintain a light, paper-like feel.
+
+### Elevation Tiers
+- **Tier 0 (Flat Ground):** Base canvas (`#F8F9FB`). Zero elevation.
+- **Tier 1 (Surface Cards & Tiles):** Background `#FFFFFF`, bordered with `1px solid #E2E8F0`. Shadow: `0px 1px 3px rgba(15, 23, 42, 0.04), 0px 1px 2px rgba(15, 23, 42, 0.02)`.
+- **Tier 2 (Sticky Headers & Active Controls):** Background `#FFFFFF` with 95% opacity and `backdrop-filter: blur(8px)`. Shadow: `0px 4px 6px -1px rgba(15, 23, 42, 0.05), 0px 2px 4px -2px rgba(15, 23, 42, 0.03)`.
+- **Tier 3 (Floating Action Buttons & Popovers):** Shadow: `0px 10px 15px -3px rgba(15, 23, 42, 0.08), 0px 4px 6px -4px rgba(15, 23, 42, 0.03)`.
+- **Tier 4 (Bottom Sheets, Dialogs & Overlays):** Modal scrim `#0F172A` at 40% opacity. Sheet shadow: `0px -8px 24px -4px rgba(15, 23, 42, 0.12)`.
+
+## Shapes
+
+The design system uses moderate roundedness (`0.5rem` / `8px` base) to project approachable professionalism without skewing overly playful.
+
+### Corner Radius Tokens
+- **Micro (`4px` / `0.25rem`):** Checkboxes, tags, mini status indicators.
+- **Default (`8px` / `0.5rem`):** Buttons, standard text fields, dropdown trigger targets, metric tiles.
+- **Large (`16px` / `1rem`):** High-level summary cards, property profile banners, grouped list containers.
+- **Pill (`9999px`):** Status badges, dynamic filter chips, action pills.
+- **Top-Only Sheet Curvature (`16px 16px 0 0`):** Applied exclusively to mobile slide-up sheets.
+
+## Components
+
+### Buttons
+- **Primary:** Solid `#1D4ED8`, text `#FFFFFF`, font-weight 600. Height `48px` on mobile, `40px` on desktop. Pressed state transitions to `#1E40AF`.
+- **Secondary:** Surface `#FFFFFF`, border `1px solid #E2E8F0`, text `#0F172A`. Hover: `#F8F9FB`.
+- **Ghost:** Borderless, text `#1D4ED8`, hover surface `#EFF6FF`.
+- **Destructive:** Solid `#DC2626` or outlined in `#FECACA` with text `#DC2626`.
+- **Loading State:** Text replaced by an indeterminate 18px spinner; button width locked to avoid layout shift; `pointer-events: none`.
+- **Disabled State:** Background `#F1F4F8`, text `#94A3B8`, border `none`, cursor `not-allowed`.
+
+### Form Elements & Inputs
+- **Text & Numeric Inputs:** Height `48px`. Background `#FFFFFF`, border `1px solid #E2E8F0`, padding `0 16px`. Active focus state triggers `2px solid #1D4ED8` with a `2px` outer glow in `rgba(29, 78, 216, 0.12)`.
+- **Indian Phone Number Field:** Fixed `+91` country code prefix block anchored with a vertical separator (`#E2E8F0`) before a 10-digit formatted entry (`XXXXX XXXXX`).
+- **Currency Field:** Permanent prefix `₹` styled in `#64748B`. Auto-formats on blur with Indian comma notation.
+- **Date Pickers:** Native touch pickers for mobile PWA integration; custom bottom-sheet calendar for desktop overrides.
+
+### Status Badges
+- **General Construction:** Height `24px`, padding `2px 10px`, border radius `9999px`, font size `12px`, font-weight `600`.
+- **Paid / Active:** Text `#065F46`, background `#ECFDF5`, border `1px solid #A7F3D0`.
+- **Due in X Days:** Text `#92400E`, background `#FFFBEB`, border `1px solid #FDE68A`.
+- **Overdue:** Text `#991B1B`, background `#FEF2F2`, border `1px solid #FECACA`.
+- **Vacant:** Text `#475569`, background `#F1F4F8`, border `1px solid #E2E8F0`.
+
+### Cards & Metric Tiles
+- **Property Summary Tile:** White container, `16px` padding, `1px solid #E2E8F0` border. Displays unit title, tenant name, monthly collection status, and inline call action icon (+91 quick dial / WhatsApp shortcut).
+- **Yield / Metric Card:** Surface `#FFFFFF`. Houses headline label in slate (`#64748B`), bold numeric value (`currency-stat`), and an inline micro trend chip (+4.2% YoY).
+
+### Mobile Bottom Sheets & Dialogs
+- **Bottom Action Sheet:** Swipes up from bottom; includes a centralized drag handle (`36px × 4px`, `#CBD5E1`) placed `8px` from the top edge. Sheet height capped at `88vh`.
+- **Feedback Toasts:** Floating capsules anchored at `bottom: calc(72px + env(safe-area-inset-bottom))`, dark slate `#0F172A` background, `#FFFFFF` text, subtle elevation (Tier 3).
+
+### State Management Components
+- **Empty States:** Clean, line-drawn icon in `#94A3B8`, clear headline (`No Overdue Payments`), supporting explanation, and single primary CTA.
+- **Loading Skeletons:** Animated pulse background transitioning smoothly between `#F1F4F8` and `#E2E8F0` with matching border radiuses.
+

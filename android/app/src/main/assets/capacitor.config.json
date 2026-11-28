@@ -1,0 +1,11 @@
+{
+	"appId": "com.fytrek.assettrack",
+	"appName": "Asset Track",
+	"webDir": "dist",
+	"android": {
+		"allowMixedContent": false
+	},
+	"ios": {
+		"contentInset": "automatic"
+	}
+}

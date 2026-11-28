@@ -1,0 +1,68 @@
+{
+  "identifier" : "A5B7C9D0-1122-4455-8899-AABBCCDDEEFF",
+  "nonRenewingSubscriptions" : [],
+  "products" : [
+    {
+      "displayPrice" : "1999",
+      "familyShareable" : false,
+      "internalID" : "6700100001",
+      "localizations" : [
+        {
+          "description" : "Unlock unlimited properties, rental units, encrypted backups, and one-time lifetime access (1 active device + 1 free transfer).",
+          "displayName" : "Asset Track Pro — Lifetime",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "assettrack_pro_lifetime",
+      "referenceName" : "Asset Track Pro Lifetime",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_failTransactionsEnabled" : false,
+    "_locale" : "en_IN",
+    "_storefront" : "INR",
+    "_storeKitErrors" : [
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Load Products"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Purchase"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Verification"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "App Store Sync"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Manage Subscriptions"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Refund Request Sheet"
+      },
+      {
+        "current" : null,
+        "enabled" : false,
+        "name" : "Offer Code Redeem Sheet"
+      }
+    ]
+  },
+  "subscriptionGroups" : [],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

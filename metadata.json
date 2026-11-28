@@ -1,0 +1,8 @@
+{
+  "name": "Asset Track - Cloud",
+  "description": "Institutional-grade rental portfolio, rent collection, security deposit, and tenant ledger management for Indian property owners and estate managers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
