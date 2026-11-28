@@ -14,7 +14,22 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import { clearAccessibleCookies } from './sessionRefresh';
 
-const app = initializeApp(firebaseConfig);
+const CUSTOM_AUTH_DOMAIN = 'auth.trytastytrek.com';
+
+function resolveAuthDomain(): string {
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'trytastytrek.com' || host.endsWith('.trytastytrek.com')) {
+      return CUSTOM_AUTH_DOMAIN;
+    }
+  }
+  return firebaseConfig.authDomain;
+}
+
+const app = initializeApp({
+  ...firebaseConfig,
+  authDomain: resolveAuthDomain(),
+});
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
