@@ -12,6 +12,7 @@ import {
   getFirestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { clearAccessibleCookies } from './sessionRefresh';
 
 const app = initializeApp(firebaseConfig);
 
@@ -91,4 +92,5 @@ export async function signInWithGoogle(): Promise<User> {
 
 export async function signOutCloud(): Promise<void> {
   await signOut(auth);
+  clearAccessibleCookies();
 }

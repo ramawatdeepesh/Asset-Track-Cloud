@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   FileText,
   LogOut,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Smartphone,
@@ -31,6 +32,7 @@ import {
 } from '../services/localNotifications';
 import { formatIndianDate } from '../utils/formatters';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { forceCleanReload } from '../services/sessionRefresh';
 import { PWAInstallButton } from './PWAInstallBanner';
 import { FieldError, PermissionDeniedState } from './StateViews';
 
@@ -90,6 +92,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [isImporting, setIsImporting] = useState(false);
   const [isSendingTestAlert, setIsSendingTestAlert] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [isRefreshingSession, setIsRefreshingSession] = useState(false);
 
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -252,6 +255,19 @@ export const MoreView: React.FC<MoreViewProps> = ({
             Active portfolio: {propertyCount} {propertyCount === 1 ? 'estate' : 'estates'} · {unitCount} {unitCount === 1 ? 'unit' : 'units'} · Unlimited estates, units, cloud sync &amp; monthly books.
           </p>
         </div>
+
+        <button
+          type="button"
+          disabled={isRefreshingSession}
+          onClick={async () => {
+            setIsRefreshingSession(true);
+            await forceCleanReload();
+          }}
+          className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[8px] border border-[#E2E8F0] bg-[#F8F9FB] px-3 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F1F4F8] transition-colors disabled:opacity-60"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 text-[#1D4ED8] ${isRefreshingSession ? 'animate-spin' : ''}`} />
+          <span>{isRefreshingSession ? 'Refreshing cache & cookies...' : 'Refresh App Cache & Cookies'}</span>
+        </button>
       </section>
 
       {/* Monthly Books & Accounting Reports (Always Unlocked Free) */}

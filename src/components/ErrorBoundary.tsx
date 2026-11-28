@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { forceCleanReload } from '../services/sessionRefresh';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -53,11 +54,13 @@ export class ErrorBoundary extends React.Component<
             </div>
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => {
+                void forceCleanReload();
+              }}
               className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-[#1D4ED8] px-4 text-[13px] font-semibold text-white hover:bg-[#1E40AF] transition-colors"
             >
               <RotateCcw className="h-4 w-4" />
-              <span>Reload Application</span>
+              <span>Clear Cache &amp; Reload</span>
             </button>
           </div>
         </div>
