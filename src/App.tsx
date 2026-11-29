@@ -3,7 +3,6 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   Building2,
   Home,
-  LogOut,
   MoreHorizontal,
   Plus,
   ReceiptIndianRupee,
@@ -23,6 +22,7 @@ import {
   type CloudPortfolioState,
   createCloudObligationFromLease,
   createCloudProperty,
+  deleteCloudExpense,
   deleteCloudPhoto,
   ensureCloudWorkspace,
   exportCloudEncryptedBackup,
@@ -37,6 +37,7 @@ import {
   reverseCloudPayment,
   setCloudPropertyPhoto,
   subscribeCloudPortfolio,
+  updateCloudExpense,
   updateCloudNotificationPreferences,
   updateCloudProfile,
   updateCloudProperty,
@@ -53,8 +54,11 @@ import {
   syncOfflineNotifications,
 } from './services/localNotifications';
 import {
-  calculateProratedRentForMoveIn,
+  addMonthsDateOnly,
+  computePortfolioCycleMetrics,
   formatBillingCycleLabel,
+  resolveReceiptTenant,
+  selectPaymentTargetObligation,
   toDateOnlyInTimeZone,
 } from './domain/rentWorkflow';
 import {
@@ -77,7 +81,7 @@ import { formatIndianPhone, formatINR } from './utils/formatters';
 import { saveOrShareExportFile } from './utils/mobileDownload';
 import { OverviewView } from './components/OverviewView';
 import { PropertiesView } from './components/PropertiesView';
-import { LedgersView } from './components/LedgersView';
+import { LedgerFilter, LedgersView } from './components/LedgersView';
 import { TenantsView } from './components/TenantsView';
 import { MoreView } from './components/MoreView';
 import { BrandMark, LoginView } from './components/LoginView';
@@ -89,6 +93,8 @@ import {
 } from './components/BackupSheets';
 import { MonthlyReportSheet } from './components/MonthlyReportSheet';
 import { ShareEnquirySheet } from './components/ShareEnquirySheet';
+import { LegalDocumentSheet } from './components/LegalDocumentSheet';
+import { EditExpenseSheet } from './components/EditExpenseSheet';
 import {
   AddExpenseSheet,
   AddPropertyUnitSheet,
@@ -152,14 +158,11 @@ function getLastSixCycleMonths(currentCycleIso: string): string[] {
 }
 
 function addMonthsIso(iso: string, months: number): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
-  const [y, m, d] = iso.split('-').map(Number);
-  const targetStart = new Date(Date.UTC(y, m - 1 + months, 1));
-  const lastDay = new Date(
-    Date.UTC(targetStart.getUTCFullYear(), targetStart.getUTCMonth() + 1, 0)
-  ).getUTCDate();
-  const clampedDay = Math.min(d, lastDay);
-  return `${targetStart.getUTCFullYear()}-${String(targetStart.getUTCMonth() + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+  try {
+    return addMonthsDateOnly(iso, months);
+  } catch {
+    return iso;
+  }
 }
 
 export default function App() {
@@ -224,14 +227,28 @@ export default function App() {
   const [deletingUnit, setDeletingUnit] = useState<Unit | null>(null);
   const [editingTenant, setEditingTenant] = useState<Tenant | null>(null);
   const [moveOutTenant, setMoveOutTenant] = useState<Tenant | null>(null);
+  const [editingExpense, setEditingExpense] = useState<LedgerEntry | null>(null);
+  const [legalDocTab, setLegalDocTab] = useState<'privacy' | 'terms' | null>(null);
   const [isResetAppConfirmOpen, setIsResetAppConfirmOpen] = useState(false);
   const [ledgerMonthFilter, setLedgerMonthFilter] = useState<string>('all');
+  const [ledgerStatusFilter, setLedgerStatusFilter] = useState<LedgerFilter>('all');
+  const [selectedPropertyId, setSelectedPropertyId] = useState<string | null>(null);
   const [propertiesOccupancyFilter, setPropertiesOccupancyFilter] = useState<
     'all' | 'occupied' | 'vacant'
   >('all');
 
-  const showToast = (message: string, tone: 'success' | 'info' | 'error' = 'success') => {
-    setToast({ id: String(Date.now()), message, tone });
+  const showToast = (
+    message: string,
+    tone: 'success' | 'info' | 'error' = 'success',
+    action?: { label: string; onAction: () => void }
+  ) => {
+    setToast({
+      id: String(Date.now()),
+      message,
+      tone,
+      actionLabel: action?.label,
+      onAction: action?.onAction,
+    });
   };
 
   const resetOpenSheets = () => {
@@ -247,6 +264,8 @@ export default function App() {
     setDeletingUnit(null);
     setEditingTenant(null);
     setMoveOutTenant(null);
+    setEditingExpense(null);
+    setLegalDocTab(null);
     setIsExportBackupOpen(false);
     setPendingRestoreModal(null);
     setIsMonthlyReportOpen(false);
@@ -372,7 +391,8 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => setToast(null), 3800);
+    const ms = toast.actionLabel ? 6500 : 3800;
+    const timer = setTimeout(() => setToast(null), ms);
     return () => clearTimeout(timer);
   }, [toast]);
 
@@ -381,28 +401,13 @@ export default function App() {
     const cycles = getLastSixCycleMonths(currentCycleIso);
 
     return cycles.map((cycleIso) => {
-      const cycleObs = liveObligations.filter((o) => o.billingCycle === cycleIso);
-      const expectedFromObs = cycleObs.reduce((sum, o) => sum + o.amountDue, 0);
-
-      let expected = expectedFromObs;
-      if (cycleIso === currentCycleIso) {
-        const coveredUnitIds = new Set(cycleObs.map((o) => o.unitId));
-        const tenantById = new Map(liveTenants.map((t) => [t.id, t]));
-        const uncoveredRent = liveUnits
-          .filter((u) => u.status !== 'vacant' && !coveredUnitIds.has(u.id))
-          .reduce((sum, u) => {
-            const ten = u.tenantId ? tenantById.get(u.tenantId) : undefined;
-            return (
-              sum +
-              calculateProratedRentForMoveIn({
-                monthlyRentRupees: u.monthlyRent,
-                billingCycle: cycleIso,
-                leaseStartIso: ten?.leaseStart,
-              }).effectiveRentRupees
-            );
-          }, 0);
-        expected += uncoveredRent;
-      }
+      const unified = computePortfolioCycleMetrics({
+        monthIso: cycleIso,
+        currentCycleIso,
+        units: liveUnits,
+        tenants: liveTenants,
+        obligations: liveObligations,
+      });
 
       const monthEntries = liveLedger.filter(
         (entry) => (entry.billingCycleIso || entry.date.slice(0, 7)) === cycleIso
@@ -429,7 +434,7 @@ export default function App() {
       return {
         month: formatBillingCycleLabel(cycleIso).slice(0, 3),
         monthIso: cycleIso,
-        expected,
+        expected: unified.expectedRent,
         collected,
         expenses,
       };
@@ -543,13 +548,15 @@ export default function App() {
       (payload.obligationId
         ? liveObligations.find((o) => o.id === payload.obligationId)
         : undefined) ??
-      liveObligations.find((o) => o.unitId === targetUnit.id && o.balance > 0) ??
-      liveObligations.find(
-        (o) => o.unitId === targetUnit.id && o.billingCycle === cycleIso
-      );
+      selectPaymentTargetObligation({
+        obligations: liveObligations,
+        unitId: targetUnit.id,
+        selectedCycleIso: cycleIso,
+      }) ??
+      undefined;
 
     try {
-      await recordCloudPayment(
+      const paymentId = await recordCloudPayment(
         cloudUser.uid,
         {
           unit: targetUnit,
@@ -567,7 +574,39 @@ export default function App() {
         },
         portfolioStateRef.current
       );
-      showToast(`Saved ${formatINR(totalAmount)} for ${targetUnit.unitCode}`);
+      const effectiveCycleIso = matchedObligation?.billingCycle ?? cycleIso;
+      const fallbackEntry: LedgerEntry = {
+        id: paymentId,
+        unitId: targetUnit.id,
+        propertyId: targetUnit.propertyId,
+        tenantId: tenant?.id || targetUnit.tenantId || undefined,
+        tenantName: tenant?.name ?? targetUnit.title,
+        billingCycle: formatBillingCycleLabel(effectiveCycleIso),
+        billingCycleIso: effectiveCycleIso,
+        date: payload.date,
+        entryType: 'Rent & Utility',
+        rentAmount: Math.round(payload.rentAmount),
+        utilityAmount: Math.round(payload.utilityAmount),
+        totalAmount: Math.round(totalAmount),
+        mode: payload.mode,
+        referenceId: payload.referenceId.trim() || `${payload.mode}-${payload.date}`,
+        status: 'paid',
+        notes: payload.notes.trim(),
+        entryKind: 'payment',
+        receiptStatus: 'posted',
+        obligationId: matchedObligation?.id,
+      };
+      showToast(
+        `Saved ${formatINR(totalAmount)} for ${targetUnit.unitCode}`,
+        'success',
+        {
+          label: 'Share Receipt',
+          onAction: () => {
+            const liveFound = portfolioStateRef.current.ledger.find((e) => e.id === paymentId);
+            setReceiptEntry(liveFound ?? fallbackEntry);
+          },
+        }
+      );
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Failed to save payment';
       showToast(msg.slice(0, 140), 'error');
@@ -800,6 +839,41 @@ export default function App() {
       showToast(`Logged ${formatINR(payload.amount)} for ${unit.unitCode}`);
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Failed to log expense';
+      showToast(msg.slice(0, 120), 'error');
+      throw error;
+    }
+  };
+
+  const handleUpdateExpense = async (payload: {
+    entry: LedgerEntry;
+    unit: Unit;
+    entryType: 'Utility Bill' | 'Maintenance Expense';
+    payee: string;
+    vendorCategory: string;
+    vendorCategoryComments?: string;
+    amount: number;
+    mode: PaymentMode;
+    date: string;
+    notes: string;
+  }) => {
+    if (!cloudUser) return;
+    try {
+      await updateCloudExpense(cloudUser.uid, payload);
+      showToast(`Updated expense to ${formatINR(payload.amount)}`);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to update expense';
+      showToast(msg.slice(0, 120), 'error');
+      throw error;
+    }
+  };
+
+  const handleDeleteExpense = async (entry: LedgerEntry) => {
+    if (!cloudUser) return;
+    try {
+      await deleteCloudExpense(cloudUser.uid, entry);
+      showToast('Deleted expense entry', 'info');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Failed to delete expense';
       showToast(msg.slice(0, 120), 'error');
       throw error;
     }
@@ -1060,8 +1134,13 @@ export default function App() {
   const receiptProperty = receiptEntry
     ? liveProperties.find((p) => p.id === receiptEntry.propertyId) ?? null
     : null;
-  const receiptTenant = receiptUnit?.tenantId
-    ? liveTenants.find((t) => t.id === receiptUnit.tenantId) ?? null
+  const receiptTenant = receiptEntry
+    ? resolveReceiptTenant({
+        entry: receiptEntry,
+        unit: receiptUnit,
+        tenants: liveTenants,
+        exTenants: liveExTenants,
+      })
     : null;
 
   const detailUnitLive = detailUnit
@@ -1140,13 +1219,97 @@ export default function App() {
     );
   }
 
-  // 3. Active Cloud Workspace Shell (100% Free Pro)
+  // 3. Active Cloud Workspace Shell (Responsive Mobile + Desktop Sidebar)
+  const userInitial = (cloudUser.displayName || cloudUser.email || liveProfile.name || 'U')
+    .trim()
+    .charAt(0)
+    .toUpperCase();
+
   return (
     <div className="min-h-[100dvh] w-full max-w-full overflow-x-clip bg-[#F1F4F8]">
-      <div className="mx-auto flex min-h-[100dvh] w-full max-w-[430px] flex-col overflow-x-clip bg-[#F8F9FB] text-[#0F172A] sm:border-x sm:border-[#E2E8F0]">
-        {/* Mobile Top App Bar */}
+      <div className="mx-auto flex min-h-[100dvh] w-full max-w-[460px] lg:max-w-[1280px] flex-col lg:flex-row overflow-x-clip bg-[#F8F9FB] text-[#0F172A] sm:border-x sm:border-[#E2E8F0] lg:border-x lg:border-[#E2E8F0]">
+        {/* Desktop Persistent Left Navigation Sidebar */}
+        <aside className="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-[#E2E8F0] lg:bg-white lg:sticky lg:top-0 lg:h-[100dvh]">
+          <div className="flex h-16 items-center gap-2.5 border-b border-[#EDF2F7] px-5">
+            <button
+              type="button"
+              onClick={() => setActiveTab('home')}
+              className="flex items-center gap-2.5 text-[18px] font-bold tracking-[-0.02em] text-[#0F172A] focus-visible:outline-2 focus-visible:outline-[#1D4ED8] rounded"
+            >
+              <BrandMark className="h-8 w-8 shrink-0" />
+              <span>Asset Track</span>
+            </button>
+          </div>
+
+          <div className="p-4">
+            <button
+              type="button"
+              onClick={() => handleOpenRecordPayment(null)}
+              className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[10px] bg-[#1D4ED8] px-4 text-[13px] font-semibold text-white hover:bg-[#1E40AF] transition-colors shadow-xs"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Record Payment</span>
+            </button>
+          </div>
+
+          <nav aria-label="Desktop navigation" className="flex-1 space-y-1 px-3">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`flex h-11 w-full items-center gap-3 rounded-[10px] px-3.5 text-[13.5px] font-semibold transition-colors ${
+                    isActive
+                      ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                      : 'text-[#475569] hover:bg-[#F8F9FB] hover:text-[#0F172A]'
+                  }`}
+                >
+                  <Icon className="h-[18px] w-[18px] stroke-[2]" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="border-t border-[#EDF2F7] p-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('more')}
+              className="flex w-full items-center gap-2.5 rounded-[10px] p-2 text-left hover:bg-[#F8F9FB] transition-colors"
+            >
+              {cloudUser.photoURL ? (
+                <img
+                  src={cloudUser.photoURL}
+                  alt={cloudUser.displayName || 'Account avatar'}
+                  referrerPolicy="no-referrer"
+                  className="h-9 w-9 shrink-0 rounded-full border border-[#E2E8F0] object-cover"
+                />
+              ) : (
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#1D4ED8] text-[13px] font-bold text-white">
+                  {userInitial}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[12.5px] font-semibold text-[#0F172A]">
+                  {liveProfile.name}
+                </div>
+                <div className="truncate text-[11px] text-[#64748B]">
+                  {cloudUser.email}
+                </div>
+              </div>
+            </button>
+          </div>
+        </aside>
+
+        {/* Main Column */}
+        <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top App Bar (Mobile + Compact Desktop Utility Header) */}
         <header
-          className="sticky top-0 z-30 w-full border-b border-[#E2E8F0] bg-white/95 backdrop-blur-md elevation-tier-2"
+          className="sticky top-0 z-30 w-full border-b border-[#E2E8F0] bg-white/95 backdrop-blur-md elevation-tier-2 lg:hidden"
           style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 4px)' }}
         >
           <div className="flex h-14 min-w-0 items-center justify-between gap-2 px-4">
@@ -1166,12 +1329,21 @@ export default function App() {
               />
               <button
                 type="button"
-                onClick={handleSignOut}
-                aria-label="Sign out of Cloud account"
-                title="Sign Out"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-[8px] border border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F1F4F8] hover:text-[#0F172A] transition-colors"
+                onClick={() => setActiveTab('more')}
+                aria-label="Open account & settings"
+                title="Account & Settings"
+                className="inline-flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border border-[#E2E8F0] bg-white text-[13px] font-bold text-[#1D4ED8] hover:border-[#BFDBFE] transition-colors"
               >
-                <LogOut className="h-4 w-4" />
+                {cloudUser.photoURL ? (
+                  <img
+                    src={cloudUser.photoURL}
+                    alt={cloudUser.displayName || 'Account'}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <span>{userInitial}</span>
+                )}
               </button>
               <button
                 type="button"
@@ -1185,8 +1357,8 @@ export default function App() {
           </div>
         </header>
 
-        {/* Scrollable Mobile Content Area */}
-        <main className="flex-1 min-w-0 w-full px-4 pt-4 pb-pwa-safe space-y-4">
+        {/* Scrollable Content Area */}
+        <main className="flex-1 min-w-0 w-full px-4 lg:px-8 pt-4 lg:pt-6 pb-pwa-safe lg:pb-10 space-y-4">
           {activeTab === 'home' && (
             <OverviewView
               properties={liveProperties}
@@ -1195,6 +1367,7 @@ export default function App() {
               obligations={liveObligations}
               ledger={liveLedger}
               cashflow={cashflow}
+              hasConfiguredProfile={Boolean(liveProfile.upiId.trim())}
               onRecordPayment={(unit) => handleOpenRecordPayment(unit)}
               onOpenWhatsApp={(unit, tenant) => setWaContext({ unit, tenant })}
               onQuickDial={handleQuickDial}
@@ -1203,13 +1376,23 @@ export default function App() {
                 setOnboardUnit(unit);
                 setIsOnboardOpen(true);
               }}
-              onNavigateTab={(tab) => setActiveTab(tab)}
+              onNavigateTab={(tab) => {
+                if (tab === 'properties') setSelectedPropertyId(null);
+                setActiveTab(tab);
+              }}
+              onSelectProperty={(propertyId) => {
+                setSelectedPropertyId(propertyId);
+                setPropertiesOccupancyFilter('all');
+                setActiveTab('properties');
+              }}
               onViewVacantUnits={() => {
+                setSelectedPropertyId(null);
                 setPropertiesOccupancyFilter('vacant');
                 setActiveTab('properties');
               }}
-              onInspectMonthInPayments={(monthIso) => {
+              onInspectMonthInPayments={(monthIso, statusFilter) => {
                 setLedgerMonthFilter(monthIso);
+                setLedgerStatusFilter(statusFilter ?? 'all');
                 setActiveTab('payments');
               }}
               onApplyRenewal={handleApplyRenewal}
@@ -1249,6 +1432,8 @@ export default function App() {
               onQuickAddPropertyPhoto={handleQuickAddPropertyPhoto}
               occupancyFilter={propertiesOccupancyFilter}
               onOccupancyFilterChange={setPropertiesOccupancyFilter}
+              selectedPropertyId={selectedPropertyId}
+              onClearSelectedProperty={() => setSelectedPropertyId(null)}
               privacyMode={privacyMode}
             />
           )}
@@ -1279,8 +1464,11 @@ export default function App() {
               units={liveUnits}
               properties={liveProperties}
               obligations={liveObligations}
+              tenants={liveTenants}
               selectedMonth={ledgerMonthFilter}
               onSelectMonth={setLedgerMonthFilter}
+              statusFilter={ledgerStatusFilter}
+              onStatusFilterChange={setLedgerStatusFilter}
               isRefreshing={isRefreshingLedger}
               ledgerError={ledgerError}
               onRefreshLedger={handleRefreshLedger}
@@ -1289,6 +1477,7 @@ export default function App() {
                 handleRefreshLedger();
               }}
               onAddExpense={() => setIsAddExpenseOpen(true)}
+              onEditExpense={(entry) => setEditingExpense(entry)}
               onRecordForUnit={(unit) => handleOpenRecordPayment(unit)}
               onViewReceipt={(entry) => setReceiptEntry(entry)}
               onOpenPrivateReceiptDoc={handleOpenPrivateReceiptDoc}
@@ -1328,16 +1517,18 @@ export default function App() {
               onExportBackup={() => setIsExportBackupOpen(true)}
               onImportBackup={handleSelectBackupFileInApp}
               onRequestResetAppData={() => setIsResetAppConfirmOpen(true)}
+              onOpenLegalDoc={(tab) => setLegalDocTab(tab)}
               onInstalledToast={() => showToast('Asset Track Cloud installed to home screen')}
               onToast={showToast}
             />
           )}
         </main>
+        </div>
 
-        {/* Fixed 5-Tab Mobile Bottom Navigation */}
+        {/* Fixed 5-Tab Mobile Bottom Navigation (Hidden on Desktop) */}
         <nav
           aria-label="Mobile bottom navigation"
-          className="fixed bottom-0 left-0 right-0 z-40 mx-auto w-full max-w-[430px] border-t border-[#E2E8F0] bg-white/95 backdrop-blur-md"
+          className="fixed bottom-0 left-0 right-0 z-40 mx-auto w-full max-w-[460px] border-t border-[#E2E8F0] bg-white/95 backdrop-blur-md lg:hidden"
           style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
         >
           <div className="grid h-16 grid-cols-5">
@@ -1443,6 +1634,9 @@ export default function App() {
           onDeleteUnit={(u) => setDeletingUnit(u)}
           onMoveOutTenant={(t) => setMoveOutTenant(t)}
           onOpenTenantDoc={handleOpenLocalDoc}
+          loadTenantDoc={(docId) =>
+            cloudUser ? getCloudAttachmentDoc(cloudUser.uid, docId) : Promise.resolve(null)
+          }
           onShareEnquiry={(property, unit) =>
             setEnquiryContext({ propertyId: property.id, unitId: unit.id })
           }
@@ -1651,6 +1845,23 @@ export default function App() {
           landlordProfile={liveProfile}
           privacyMode={privacyMode}
           onToast={showToast}
+        />
+
+        <EditExpenseSheet
+          isOpen={Boolean(editingExpense)}
+          entry={editingExpense}
+          units={liveUnits}
+          properties={liveProperties}
+          onClose={() => setEditingExpense(null)}
+          onUpdate={handleUpdateExpense}
+          onDelete={handleDeleteExpense}
+        />
+
+        <LegalDocumentSheet
+          isOpen={Boolean(legalDocTab)}
+          activeTab={legalDocTab ?? 'privacy'}
+          onTabChange={(tab) => setLegalDocTab(tab)}
+          onClose={() => setLegalDocTab(null)}
         />
 
         <Toast toast={toast} onDismiss={() => setToast(null)} />

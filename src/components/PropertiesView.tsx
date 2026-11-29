@@ -38,6 +38,8 @@ interface PropertiesViewProps {
   onQuickAddPropertyPhoto?: (property: Property, file: File) => Promise<void>;
   occupancyFilter?: 'all' | 'occupied' | 'vacant';
   onOccupancyFilterChange?: (next: 'all' | 'occupied' | 'vacant') => void;
+  selectedPropertyId?: string | null;
+  onClearSelectedProperty?: () => void;
   privacyMode?: boolean;
 }
 
@@ -61,6 +63,8 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
   onQuickAddPropertyPhoto,
   occupancyFilter: controlledOccupancyFilter,
   onOccupancyFilterChange,
+  selectedPropertyId = null,
+  onClearSelectedProperty,
   privacyMode = false,
 }) => {
   const [cityFilter, setCityFilter] = useState<CityFilter>('All');
@@ -125,9 +129,17 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
 
   const vacantOnly = occupancyFilter === 'vacant';
 
+  const selectedProperty = useMemo(
+    () => (selectedPropertyId ? properties.find((p) => p.id === selectedPropertyId) ?? null : null),
+    [properties, selectedPropertyId]
+  );
+
   const filteredProperties = useMemo(() => {
     return properties
-      .filter((p) => effectiveCityFilter === 'All' || p.city === effectiveCityFilter)
+      .filter((p) => {
+        if (selectedProperty) return p.id === selectedProperty.id;
+        return effectiveCityFilter === 'All' || p.city === effectiveCityFilter;
+      })
       .map((prop) => {
         const propUnits = units.filter((u) => {
           if (u.propertyId !== prop.id) return false;
@@ -138,18 +150,18 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
         return { property: prop, units: propUnits };
       })
       .filter((entry) => occupancyFilter === 'all' || entry.units.length > 0);
-  }, [properties, units, effectiveCityFilter, occupancyFilter]);
+  }, [properties, units, effectiveCityFilter, occupancyFilter, selectedProperty]);
 
   return (
     <div className="space-y-4">
-      {/* Mobile Header */}
+      {/* Header */}
       <div className="flex items-center justify-between gap-2">
         <div>
           <h1 className="text-[22px] font-bold leading-7 tracking-[-0.015em] text-[#0F172A]">
             Properties
           </h1>
           <p className="text-[12px] text-[#475569]">
-            {properties.length} estates · {units.length} units
+            {properties.length} {properties.length === 1 ? 'property' : 'properties'} · {units.length} {units.length === 1 ? 'unit' : 'units'}
           </p>
         </div>
 
@@ -159,68 +171,52 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
           className="inline-flex h-11 items-center justify-center gap-1.5 rounded-[8px] bg-[#1D4ED8] px-3.5 text-[13px] font-semibold text-white hover:bg-[#1E40AF] transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="h-4 w-4" />
-          <span>{properties.length === 0 ? 'Add Estate' : 'Add Unit'}</span>
+          <span>{properties.length === 0 ? 'Add Property' : 'Add Unit'}</span>
         </button>
       </div>
 
-      {/* City Chips */}
-      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar rounded-[10px] bg-[#F1F4F8] p-1">
-        {cities.map((city) => {
-          const active = effectiveCityFilter === city;
-          return (
-            <button
-              key={city}
-              type="button"
-              onClick={() => setCityFilter(city)}
-              className={`min-h-[38px] rounded-[7px] px-3 text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                active
-                  ? 'bg-white text-[#0F172A] elevation-tier-1'
-                  : 'text-[#475569] hover:text-[#0F172A]'
-              }`}
-            >
-              {city}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Vacant-Only Quick Filter Toggle */}
-      {units.length > 0 && (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={vacantOnly}
-          onClick={() => setOccupancyFilter(vacantOnly ? 'all' : 'vacant')}
-          className={`flex min-h-[44px] w-full items-center justify-between gap-3 rounded-[12px] border px-3.5 py-2 text-left transition-colors ${
-            vacantOnly
-              ? 'border-[#1D4ED8] bg-[#EFF6FF]'
-              : 'border-[#E2E8F0] bg-white hover:bg-[#F8F9FB]'
-          }`}
-        >
-          <div className="min-w-0">
-            <span className="text-[13px] font-semibold text-[#0F172A]">
-              Vacant units only
-            </span>
-            <span className="ml-1.5 text-[12px] text-[#475569] tabular-nums">
-              · {occupancyCounts.vacant} available for tenants
-            </span>
-          </div>
-          <span
-            aria-hidden="true"
-            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-              vacantOnly ? 'bg-[#1D4ED8]' : 'bg-[#CBD5E1]'
-            }`}
-          >
-            <span
-              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
-                vacantOnly ? 'translate-x-[22px]' : 'translate-x-[2px]'
-              }`}
-            />
+      {/* Active Property Filter Banner (when drilled down from Portfolio Home) */}
+      {selectedProperty && (
+        <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 py-2.5 text-[12px]">
+          <span className="font-semibold text-[#1E3A8A] truncate">
+            Showing property: {selectedProperty.name} ({selectedProperty.city})
           </span>
-        </button>
+          {onClearSelectedProperty && (
+            <button
+              type="button"
+              onClick={onClearSelectedProperty}
+              className="shrink-0 font-semibold text-[#1D4ED8] hover:underline whitespace-nowrap"
+            >
+              Show All
+            </button>
+          )}
+        </div>
       )}
 
-      {/* Occupancy Chips */}
+      {/* City Chips */}
+      {!selectedProperty && (
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar rounded-[10px] bg-[#F1F4F8] p-1">
+          {cities.map((city) => {
+            const active = effectiveCityFilter === city;
+            return (
+              <button
+                key={city}
+                type="button"
+                onClick={() => setCityFilter(city)}
+                className={`min-h-[38px] rounded-[7px] px-3 text-[12px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-white text-[#0F172A] elevation-tier-1'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                {city}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Occupancy Segmented Control */}
       <div className="grid grid-cols-3 gap-1 rounded-[10px] bg-[#F1F4F8] p-1">
         {(['all', 'occupied', 'vacant'] as const).map((mode) => {
           const active = occupancyFilter === mode;
@@ -253,12 +249,12 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
         })}
       </div>
 
-      {/* Single-column Mobile Property Cards */}
+      {/* Responsive Property Cards */}
       {properties.length === 0 ? (
         <EmptyState
           headline="No Properties Added Yet"
-          description="Create your first property estate and add rentable flats, villas, or commercial shops."
-          actionLabel="Add Property Estate"
+          description="Create your first property and add rentable flats, villas, or commercial shops."
+          actionLabel="Add Property"
           onAction={onAddProperty}
           icon={<Building2 className="h-6 w-6 text-[#1D4ED8]" />}
         />
@@ -274,11 +270,12 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
           onAction={() => {
             setCityFilter('All');
             setOccupancyFilter('all');
+            onClearSelectedProperty?.();
           }}
           icon={<Building2 className="h-6 w-6" />}
         />
       ) : (
-        <div className="space-y-4">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
           {filteredProperties.map(({ property, units: propUnits }) => {
             const monthlyTotal = vacantOnly
               ? propUnits.reduce((s, u) => s + u.monthlyRent, 0)
@@ -434,7 +431,7 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
                   {propUnits.length === 0 ? (
                     <div className="flex items-center justify-between gap-3 px-4 py-4">
                       <span className="text-[12px] text-[#64748B]">
-                        No units added to this estate yet.
+                        No units added to this property yet.
                       </span>
                       <button
                         type="button"

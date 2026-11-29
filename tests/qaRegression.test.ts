@@ -25,13 +25,17 @@ import {
   numberToIndianWords,
 } from '../src/utils/receiptPdf.ts';
 import {
+  addMonthsDateOnly,
   buildRentObligationFromLease,
   buildWhatsAppClickToChatUrl,
   calculateProratedRentForMoveIn,
+  computePortfolioCycleMetrics,
   detectDuplicateOrLikelyDuplicatePayment,
   formatInternationalPhoneForWaMe,
   reconcileObligationWithPayments,
   resolveCycleDueDate,
+  resolveReceiptTenant,
+  selectPaymentTargetObligation,
   toDateOnlyInTimeZone,
 } from '../src/domain/rentWorkflow.ts';
 import {
@@ -1427,4 +1431,400 @@ test('QA-MOD-11: Security questions wrap DEK without plaintext storage, recover 
 
   await wipeLocalVaultForTestsOnly();
   await wipeLocalAuthMetadataForTestsOnly();
+});
+
+/* ============================================================================
+ * QA-MOD-12: CLAMPED MONTH-END DATE ARITHMETIC (LEASE END & RENEWAL REGRESSION)
+ * ========================================================================== */
+test('QA-MOD-12: addMonthsDateOnly clamps month-end dates safely across Feb, leap years & 30-day months', () => {
+  // Standard 11-month Indian leave & license from 31 March -> 28 Feb (never overflows to 3 March)
+  assert.equal(addMonthsDateOnly('2026-03-31', 11), '2027-02-28');
+  // Leap year Feb clamping
+  assert.equal(addMonthsDateOnly('2023-03-31', 11), '2024-02-29');
+  // 31st -> 30-day month
+  assert.equal(addMonthsDateOnly('2026-01-31', 3), '2026-04-30');
+  // Leap day + 12 months -> non-leap Feb 28
+  assert.equal(addMonthsDateOnly('2024-02-29', 12), '2025-02-28');
+  // Normal mid-month date unchanged
+  assert.equal(addMonthsDateOnly('2026-06-15', 11), '2027-05-15');
+});
+
+/* ============================================================================
+ * QA-MOD-13: EXACT CYCLE PAYMENT TARGETING (BUG-03 REGRESSION)
+ * ========================================================================== */
+test('QA-MOD-13: selectPaymentTargetObligation prefers exact selected cycle before falling back to oldest open balance', () => {
+  const obligations: RentObligation[] = [
+    {
+      id: 'ob_u1_2026-10',
+      propertyId: 'p1',
+      unitId: 'u1',
+      leaseId: 'l1',
+      tenantId: 't1',
+      billingCycle: '2026-10',
+      dueDate: '2026-10-05',
+      amountDue: 25000,
+      amountReceived: 0,
+      balance: 25000,
+      overpaymentCredit: 0,
+      obligationStatus: 'overdue',
+      uiStatus: 'overdue',
+      paymentCount: 0,
+    },
+    {
+      id: 'ob_u1_2026-11',
+      propertyId: 'p1',
+      unitId: 'u1',
+      leaseId: 'l1',
+      tenantId: 't1',
+      billingCycle: '2026-11',
+      dueDate: '2026-11-05',
+      amountDue: 25000,
+      amountReceived: 0,
+      balance: 25000,
+      overpaymentCredit: 0,
+      obligationStatus: 'due',
+      uiStatus: 'due_soon',
+      paymentCount: 0,
+    },
+  ];
+
+  // Paying with November date must target November obligation (not hijack October!)
+  const novTarget = selectPaymentTargetObligation({
+    obligations,
+    unitId: 'u1',
+    selectedCycleIso: '2026-11',
+  });
+  assert.equal(novTarget?.id, 'ob_u1_2026-11');
+
+  // Paying with October date targets October obligation
+  const octTarget = selectPaymentTargetObligation({
+    obligations,
+    unitId: 'u1',
+    selectedCycleIso: '2026-10',
+  });
+  assert.equal(octTarget?.id, 'ob_u1_2026-10');
+
+  // Paying in December (no Dec obligation yet) falls back to oldest open balance (October)
+  const decFallback = selectPaymentTargetObligation({
+    obligations,
+    unitId: 'u1',
+    selectedCycleIso: '2026-12',
+  });
+  assert.equal(decFallback?.id, 'ob_u1_2026-10');
+
+  // Unknown unit returns null
+  assert.equal(
+    selectPaymentTargetObligation({
+      obligations,
+      unitId: 'u_unknown',
+      selectedCycleIso: '2026-11',
+    }),
+    null
+  );
+});
+
+/* ============================================================================
+ * QA-MOD-14: HISTORICAL / EX-TENANT RECEIPT RESOLUTION (BUG-02 REGRESSION)
+ * ========================================================================== */
+test('QA-MOD-14: resolveReceiptTenant resolves historical ex-tenant without leaking newer occupant PAN/phone and returns null for expenses', () => {
+  const newTenant: Tenant = {
+    id: 't_new',
+    unitId: 'u1',
+    name: 'Neha Kulkarni',
+    phone: '9000011111',
+    email: 'neha@example.com',
+    leaseStart: '2026-11-01',
+    leaseEnd: '2027-09-30',
+    escalationPercent: 5,
+    panNumber: 'NEWPN9999Z',
+    occupation: 'Consultant',
+  };
+  const exTenant: Tenant = {
+    id: 't_old',
+    unitId: '',
+    lastUnitId: 'u1',
+    name: 'Vikram Joshi',
+    phone: '9888877777',
+    email: 'vikram@example.com',
+    leaseStart: '2025-11-01',
+    leaseEnd: '2026-10-31',
+    escalationPercent: 5,
+    panNumber: 'OLDPN1234A',
+    occupation: 'Designer',
+  };
+
+  // 1. Historical receipt with explicit tenantId resolves ex-tenant
+  const resolvedById = resolveReceiptTenant({
+    entry: {
+      tenantId: 't_old',
+      tenantName: 'Vikram Joshi',
+      unitId: 'u1',
+      entryKind: 'payment',
+      entryType: 'Rent & Utility',
+    },
+    unit: { tenantId: 't_new' },
+    tenants: [newTenant],
+    exTenants: [exTenant],
+  });
+  assert.equal(resolvedById?.id, 't_old');
+  assert.equal(resolvedById?.panNumber, 'OLDPN1234A');
+
+  // 2. Legacy historical receipt (no tenantId) matches ex-tenant by name + lastUnitId (NOT newTenant!)
+  const resolvedLegacy = resolveReceiptTenant({
+    entry: {
+      tenantName: 'Vikram Joshi',
+      unitId: 'u1',
+      entryKind: 'payment',
+      entryType: 'Rent & Utility',
+    },
+    unit: { tenantId: 't_new' },
+    tenants: [newTenant],
+    exTenants: [exTenant],
+  });
+  assert.equal(resolvedLegacy?.id, 't_old');
+  assert.equal(resolvedLegacy?.phone, '9888877777');
+
+  // 3. Unknown historical tenant name never leaks current occupant's PAN
+  const unknownHistorical = resolveReceiptTenant({
+    entry: {
+      tenantName: 'Deleted Former Tenant',
+      unitId: 'u1',
+      entryKind: 'payment',
+      entryType: 'Rent & Utility',
+    },
+    unit: { tenantId: 't_new' },
+    tenants: [newTenant],
+    exTenants: [exTenant],
+  });
+  assert.equal(unknownHistorical, null);
+
+  // 4. Expense entry always returns null (never attaches tenant PAN to vendor voucher)
+  const expenseResolved = resolveReceiptTenant({
+    entry: {
+      tenantName: 'Ramesh Electricals',
+      unitId: 'u1',
+      entryKind: 'expense',
+      entryType: 'Maintenance Expense',
+    },
+    unit: { tenantId: 't_new' },
+    tenants: [newTenant],
+    exTenants: [exTenant],
+  });
+  assert.equal(expenseResolved, null);
+});
+
+/* ============================================================================
+ * QA-MOD-15: UNIFIED PORTFOLIO CYCLE METRICS (BUG-07 & PARTIAL CYCLE REGRESSION)
+ * ========================================================================== */
+test('QA-MOD-15: computePortfolioCycleMetrics reconciles partial-cycle obligations with uncovered occupied units including maintenance & utilities', () => {
+  const units: Unit[] = [
+    {
+      id: 'u1',
+      propertyId: 'p1',
+      unitCode: 'A-101',
+      title: '2BHK',
+      monthlyRent: 20000,
+      monthlyMaintenance: 2000,
+      securityDeposit: 50000,
+      dueDayOfMonth: 5,
+      status: 'due_soon',
+      tenantId: 't1',
+      meterNumber: 'M1',
+      utilityPending: 500,
+    },
+    {
+      id: 'u2',
+      propertyId: 'p1',
+      unitCode: 'A-102',
+      title: '2BHK',
+      monthlyRent: 30000,
+      monthlyMaintenance: 3000,
+      securityDeposit: 60000,
+      dueDayOfMonth: 5,
+      status: 'overdue',
+      tenantId: 't2',
+      meterNumber: 'M2',
+      utilityPending: 1000,
+    },
+    {
+      id: 'u3',
+      propertyId: 'p1',
+      unitCode: 'A-103',
+      title: '1BHK Vacant',
+      monthlyRent: 15000,
+      monthlyMaintenance: 1000,
+      securityDeposit: 30000,
+      dueDayOfMonth: 5,
+      status: 'vacant',
+      tenantId: null,
+      meterNumber: 'M3',
+      utilityPending: 0,
+    },
+  ];
+  const tenants: Array<{ id: string; leaseStart?: string }> = [
+    { id: 't1', leaseStart: '2026-01-01' },
+    { id: 't2', leaseStart: '2026-01-01' },
+  ];
+  // Only u1 has an obligation generated for 2026-11; u2 is occupied but uncovered!
+  const obligations: RentObligation[] = [
+    {
+      id: 'ob_u1_2026-11',
+      propertyId: 'p1',
+      unitId: 'u1',
+      leaseId: 'l1',
+      tenantId: 't1',
+      billingCycle: '2026-11',
+      dueDate: '2026-11-05',
+      amountDue: 22500,
+      amountReceived: 10000,
+      balance: 12500,
+      overpaymentCredit: 0,
+      obligationStatus: 'partially_paid',
+      uiStatus: 'due_soon',
+      paymentCount: 1,
+    },
+  ];
+
+  // Current month: u1 obligation (22,500 due / 12,500 pending) + u2 uncovered (30,000 + 3,000 + 1,000 = 34,000)
+  const currentRes = computePortfolioCycleMetrics({
+    monthIso: '2026-11',
+    currentCycleIso: '2026-11',
+    units,
+    tenants,
+    obligations,
+  });
+  assert.equal(currentRes.expectedRent, 56500);
+  assert.equal(currentRes.pendingFromObligations, 46500);
+  assert.equal(currentRes.uncoveredOccupiedCount, 1);
+
+  // Past month with no obligations returns strictly 0 (never projects current units onto past months)
+  const pastRes = computePortfolioCycleMetrics({
+    monthIso: '2026-08',
+    currentCycleIso: '2026-11',
+    units,
+    tenants,
+    obligations,
+  });
+  assert.equal(pastRes.expectedRent, 0);
+  assert.equal(pastRes.pendingFromObligations, 0);
+  assert.equal(pastRes.uncoveredOccupiedCount, 0);
+});
+
+/* ============================================================================
+ * QA-MOD-16: EXPENSE VOUCHER PDF & LANDLORD PAN ON HRA RECEIPTS
+ * ========================================================================== */
+test('QA-MOD-16: Receipt PDF renders Expense Voucher for maintenance/utility outflows and prints Landlord PAN on HRA receipts', () => {
+  const prop: Property = {
+    id: 'p1',
+    name: 'Greenview Residency',
+    locality: 'Whitefield',
+    address: 'Whitefield, Bengaluru',
+    city: 'Bengaluru',
+    imageUrl: '',
+    propertyType: 'Residential',
+  };
+  const unit: Unit = {
+    id: 'u1',
+    propertyId: 'p1',
+    unitCode: 'G-401',
+    title: '3BHK',
+    monthlyRent: 45000,
+    monthlyMaintenance: 4000,
+    securityDeposit: 150000,
+    dueDayOfMonth: 5,
+    status: 'paid',
+    tenantId: 't1',
+    meterNumber: 'M-401',
+    utilityPending: 0,
+  };
+  const tenant: Tenant = {
+    id: 't1',
+    unitId: 'u1',
+    name: 'Priya Menon',
+    phone: '9845012345',
+    email: 'priya@example.com',
+    leaseStart: '2026-01-01',
+    leaseEnd: '2026-11-30',
+    escalationPercent: 5,
+    panNumber: 'PRIYA5678M',
+    occupation: 'Manager',
+  };
+
+  // 1. Valid HRA Rent Receipt prints Landlord PAN when provided
+  const rentEntry: LedgerEntry = {
+    id: 'pay_hra',
+    unitId: 'u1',
+    propertyId: 'p1',
+    tenantId: 't1',
+    tenantName: 'Priya Menon',
+    billingCycle: 'Nov 2026',
+    billingCycleIso: '2026-11',
+    date: '2026-11-04',
+    entryType: 'Rent & Utility',
+    rentAmount: 45000,
+    utilityAmount: 4000,
+    totalAmount: 49000,
+    mode: 'UPI',
+    referenceId: 'UTR-HRA-99',
+    status: 'paid',
+    notes: 'Nov rent',
+    entryKind: 'payment',
+    receiptStatus: 'posted',
+  };
+  const hraPdfText = extractPdfAsciiText(
+    buildRentReceiptPdfDoc({
+      entry: rentEntry,
+      unit,
+      property: prop,
+      tenant,
+      landlordProfile: {
+        name: 'Deepesh Ramawat',
+        upiId: 'deepesh@icici',
+        pan: 'ABCDE1234F',
+      },
+    })
+  );
+  assert.ok(hraPdfText.includes('RENT RECEIPT & INVOICE'));
+  assert.ok(hraPdfText.includes('Landlord PAN: ABCDE1234F'));
+  assert.ok(hraPdfText.includes('Valid for Income Tax HRA exemption claims'));
+
+  // 2. Maintenance Expense renders EXPENSE VOUCHER (NOT HRA Rent Receipt!)
+  const expenseEntry: LedgerEntry = {
+    id: 'exp_01',
+    unitId: 'u1',
+    propertyId: 'p1',
+    tenantName: 'Suresh Plumbing Works',
+    billingCycle: 'Nov 2026',
+    billingCycleIso: '2026-11',
+    date: '2026-11-06',
+    entryType: 'Maintenance Expense',
+    vendorCategory: 'Plumbing',
+    rentAmount: 0,
+    utilityAmount: 3500,
+    totalAmount: 3500,
+    mode: 'UPI',
+    referenceId: 'Suresh Plumbing Works',
+    status: 'paid',
+    notes: 'Kitchen sink leak repair',
+    entryKind: 'expense',
+    receiptStatus: 'posted',
+  };
+  const voucherPdfText = extractPdfAsciiText(
+    buildRentReceiptPdfDoc({
+      entry: expenseEntry,
+      unit,
+      property: prop,
+      tenant: null,
+      landlordProfile: {
+        name: 'Deepesh Ramawat',
+        upiId: 'deepesh@icici',
+        pan: 'ABCDE1234F',
+      },
+    })
+  );
+  assert.ok(voucherPdfText.includes('EXPENSE VOUCHER'));
+  assert.ok(voucherPdfText.includes('PAID BY (LANDLORD)'));
+  assert.ok(voucherPdfText.includes('PAID TO (VENDOR / PAYEE)'));
+  assert.ok(voucherPdfText.includes('Suresh Plumbing Works'));
+  assert.ok(!voucherPdfText.includes('Valid for Income Tax HRA exemption claims'));
 });

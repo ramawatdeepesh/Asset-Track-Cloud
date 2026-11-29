@@ -21,6 +21,11 @@
           "minLength": 0,
           "maxLength": 120
         },
+        "pan": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24
+        },
         "email": {
           "type": "string",
           "minLength": 0,
@@ -85,7 +90,8 @@
         "imageUrl": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 500
+          "maxLength": 500,
+          "pattern": "^(|https://.*)$"
         },
         "photoId": {
           "type": "string",
@@ -442,6 +448,11 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "tenantId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
         "tenantName": {
           "type": "string",
           "minLength": 1,
@@ -746,6 +757,49 @@
         }
       },
       "required": ["id", "ownerId", "targetType", "targetId", "propertyId", "caption", "fileName", "mimeType", "dataUrl", "createdAt", "updatedAt"]
+    },
+    "CloudAttachment": {
+      "title": "CloudAttachment",
+      "description": "Compressed tenant agreement, ID proof, or payment receipt document synced privately within the landlord's Cloud workspace.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/webp", "image/png", "application/pdf"]
+        },
+        "dataUrl": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 450000,
+          "pattern": "^data:(image/(jpeg|webp|png)|application/pdf);base64,"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "fileName", "mimeType", "dataUrl", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -784,6 +838,10 @@
     "/users/{userId}/photos/{photoId}": {
       "schema": { "$ref": "#/entities/MediaPhoto" },
       "description": "Compressed property and unit photos for cloud sync and sharing with prospective tenant enquiries."
+    },
+    "/users/{userId}/attachments/{docId}": {
+      "schema": { "$ref": "#/entities/CloudAttachment" },
+      "description": "Private cloud-synced agreement copies, tenant ID proofs, and payment receipt attachments."
     }
   }
 }

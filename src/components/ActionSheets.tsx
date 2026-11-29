@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -49,14 +49,15 @@ import {
   transferLicenseToCurrentDevice,
 } from '../services/localLicense';
 import {
+  addMonthsDateOnly,
   buildWhatsAppClickToChatUrl,
   buildWhatsAppReminderDraft,
   calculateProratedRentForMoveIn,
   detectDuplicateOrLikelyDuplicatePayment,
   formatBillingCycleLabel,
   formatInternationalPhoneForWaMe,
-  PROPOSED_GRACE_POLICY,
   resolveCycleDueDate,
+  selectPaymentTargetObligation,
   toDateOnlyInTimeZone,
   validateDueDayOfMonth,
 } from '../domain/rentWorkflow';
@@ -72,9 +73,11 @@ function getTodayIstIso(): string {
 
 function addMonthsIso(iso: string, months: number): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
-  const [y, m, d] = iso.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1 + months, d));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+  try {
+    return addMonthsDateOnly(iso, months);
+  } catch {
+    return iso;
+  }
 }
 import {
   LandlordProfile,
@@ -168,8 +171,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
   );
 
   const findUnitObligation = (unitId: string, cycleIso: string): RentObligation | undefined =>
-    obligations.find((o) => o.unitId === unitId && o.balance > 0) ??
-    obligations.find((o) => o.unitId === unitId && o.billingCycle === cycleIso);
+    selectPaymentTargetObligation({ obligations, unitId, selectedCycleIso: cycleIso }) ?? undefined;
 
   const getExpectedWithoutDeposit = (target: Unit, cycleIso: string) => {
     const unitTenant = target.tenantId
@@ -231,13 +233,22 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
         billingCycle: cycleIso,
         leaseStartIso: unitTenant?.leaseStart,
       }).effectiveRentRupees;
-      setRentAmount(proratedRent);
+      setRentAmount(proratedRent + (target.monthlyMaintenance || 0));
       setUtilityAmount(target.utilityPending);
     }
   };
 
+  // Guard initialization per open session so background Firestore sync never wipes user input
+  const initSessionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      initSessionRef.current = null;
+      return;
+    }
+    const key = `${initialUnit?.id ?? 'default'}|${effectiveRefDate}`;
+    if (initSessionRef.current === key) return;
+    initSessionRef.current = key;
+
     const todayCycle = effectiveRefDate.slice(0, 7);
     const target =
       initialUnit ??
@@ -253,7 +264,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     setReceiptFile(null);
     setIsSubmitting(false);
     setErrors({});
-  }, [isOpen, initialUnit, units, effectiveRefDate]);
+  }, [isOpen, initialUnit, occupiedUnits, effectiveRefDate]);
 
   const handleUnitChange = (newId: string) => {
     const u = units.find((item) => item.id === newId);
@@ -478,11 +489,26 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
               </div>
             </div>
 
-            <div className="flex items-start gap-1.5 border-t border-[#E2E8F0] pt-2 text-[11px] leading-4 text-[#475569]">
-              <Info className="h-3.5 w-3.5 shrink-0 text-[#1D4ED8] mt-0.5" />
+            <div className="flex items-center justify-between gap-2 border-t border-[#E2E8F0] pt-2.5 text-[11px] text-[#475569]">
               <span>
-                Proposed grace policy (confirm with Product): {PROPOSED_GRACE_POLICY.graceWindowDaysInclusive}-day inclusive grace (due 5th → amber {PROPOSED_GRACE_POLICY.amberRangeExample}, red from {PROPOSED_GRACE_POLICY.redStartsExample}).
+                Cycle: <strong className="text-[#0F172A]">{formatBillingCycleLabel(activeObligation?.billingCycle ?? targetCycle)}</strong>
               </span>
+              {currentBalance > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const utilBal = Math.min(selectedUnit.utilityPending, currentBalance);
+                    setRentAmount(Math.max(0, currentBalance - utilBal));
+                    setUtilityAmount(utilBal);
+                    setDuplicateAcknowledged(false);
+                    setErrors((prev) => ({ ...prev, amount: undefined }));
+                  }}
+                  className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 text-[11px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  <span>Fill Full Balance ({formatINR(currentBalance)})</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -567,7 +593,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
             <div className="mt-2 flex items-start gap-2 rounded-[8px] border border-[#E2E8F0] bg-[#F8F9FB] px-3 py-2 text-[11px] leading-4 text-[#475569]">
               <Info className="h-3.5 w-3.5 shrink-0 text-[#1D4ED8] mt-0.5" />
               <span>
-                Direct {mode} payments are logged as <strong>User-Recorded (Unverified)</strong>. Asset Track never auto-confirms transfers without a verified bank feed.
+                Add the {mode} UTR or reference number below if you want it printed on the HRA rent receipt.
               </span>
             </div>
           )}
@@ -601,8 +627,14 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
               type="date"
               value={date}
               onChange={(e) => {
-                setDate(e.target.value);
+                const nextDate = e.target.value;
+                const prevCycle = date.slice(0, 7);
+                const nextCycle = /^\d{4}-\d{2}/.test(nextDate) ? nextDate.slice(0, 7) : prevCycle;
+                setDate(nextDate);
                 setDuplicateAcknowledged(false);
+                if (nextCycle !== prevCycle && selectedUnit) {
+                  applyDefaultsForUnit(selectedUnit, nextCycle);
+                }
               }}
               className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[14px] text-[#0F172A] tabular-nums"
             />
@@ -1053,20 +1085,52 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
     });
   }
 
-  const tenantPan =
-    tenant?.panNumber && tenant.panNumber !== 'RESTRICTED' ? tenant.panNumber : '';
+  const isReversalEntry = entry.entryKind === 'reversal';
+  const isExpenseEntry =
+    entry.entryKind === 'expense' ||
+    entry.entryType === 'Maintenance Expense' ||
+    entry.entryType === 'Utility Bill';
+  const isVoidedReceipt = !isReversalEntry && !isExpenseEntry && entry.receiptStatus === 'reversed';
+  const isVoidOrReversal = isReversalEntry || isVoidedReceipt;
 
-  const receiptText = [
-    'RENT RECEIPT & INVOICE (HRA Sec. 10(13A))',
-    `Receipt Ref: ${entry.referenceId}`,
-    `Settlement Date: ${formatIndianDate(entry.date)}`,
-    `Billing Cycle: ${entry.billingCycle}`,
-    `Issued By: ${landlordProfile.name}`,
-    `Received From: ${entry.tenantName}${tenantPan ? ` (PAN: ${tenantPan})` : ''}`,
-    `Premises: ${unit?.title ?? ''}, ${property?.address ?? ''}`,
-    ...lineItems.map((item) => `- ${item.label}: ${formatINR(item.amount)}`),
-    `Total Paid: ${formatINR(entry.totalAmount)} (${amountInWords}) via ${entry.mode}`,
-  ].join('\n');
+  const tenantPan =
+    !isExpenseEntry && tenant?.panNumber && tenant.panNumber !== 'RESTRICTED'
+      ? tenant.panNumber
+      : '';
+  const landlordPan =
+    !isExpenseEntry && landlordProfile.pan && landlordProfile.pan.trim()
+      ? landlordProfile.pan.trim().toUpperCase()
+      : '';
+
+  const receiptText = isExpenseEntry
+    ? [
+        'PROPERTY EXPENSE VOUCHER',
+        `Voucher Ref: ${entry.referenceId || entry.id}`,
+        `Date: ${formatIndianDate(entry.date)}`,
+        `Paid By: ${landlordProfile.name}`,
+        `Paid To: ${entry.tenantName}`,
+        `Premises: ${unit?.title ?? ''}, ${property?.address ?? ''}`,
+        ...lineItems.map((item) => `- ${item.label}: ${formatINR(item.amount)}`),
+        `Total Paid: ${formatINR(entry.totalAmount)} (${amountInWords}) via ${entry.mode}`,
+      ].join('\n')
+    : [
+        isVoidOrReversal
+          ? 'VOIDED / REVERSED RENT RECEIPT (NOT VALID FOR HRA)'
+          : 'RENT RECEIPT & INVOICE (HRA Sec. 10(13A))',
+        `Receipt Ref: ${entry.referenceId || entry.id}`,
+        `Settlement Date: ${formatIndianDate(entry.date)}`,
+        `Billing Cycle: ${entry.billingCycle}`,
+        `Issued By: ${landlordProfile.name}${landlordPan ? ` (PAN: ${landlordPan})` : ''}`,
+        `Received From: ${entry.tenantName}${tenantPan ? ` (PAN: ${tenantPan})` : ''}`,
+        `Premises: ${unit?.title ?? ''}, ${property?.address ?? ''}`,
+        ...lineItems.map((item) => `- ${item.label}: ${formatINR(item.amount)}`),
+        `Total Paid: ${formatINR(entry.totalAmount)} (${amountInWords}) via ${entry.mode}`,
+      ].join('\n');
+
+  const whatsappReceiptUrl =
+    !isExpenseEntry && !isVoidOrReversal && tenant?.phone
+      ? buildWhatsAppClickToChatUrl(tenant.phone, receiptText)
+      : null;
 
   const handleCopy = async () => {
     try {
@@ -1097,19 +1161,27 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
     }
   };
 
+  const sheetTitle = isReversalEntry
+    ? 'Payment Reversal Note'
+    : isVoidedReceipt
+      ? 'Voided Rent Receipt'
+      : isExpenseEntry
+        ? 'Expense Voucher'
+        : 'HRA Rent Receipt & Invoice';
+
   return (
     <BottomSheet
       isOpen={isOpen}
       onClose={onClose}
-      title="HRA Rent Receipt & Invoice"
-      subtitle={`Ref ${entry.referenceId} · ${entry.billingCycle}`}
+      title={sheetTitle}
+      subtitle={`Ref ${entry.referenceId || entry.id} · ${entry.billingCycle}`}
       maxWidthClass="md:max-w-[660px]"
       footer={
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex h-11 md:h-10 items-center justify-center gap-2 rounded-[8px] border border-[#E2E8F0] bg-white px-3.5 text-[13px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] transition-colors whitespace-nowrap"
+            className="inline-flex h-11 md:h-10 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12.5px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] transition-colors whitespace-nowrap"
           >
             {copied ? (
               <Check className="h-4 w-4 text-[#059669]" />
@@ -1119,10 +1191,22 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
             <span>{copied ? 'Copied' : 'Copy'}</span>
           </button>
 
+          {whatsappReceiptUrl && (
+            <a
+              href={whatsappReceiptUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-11 md:h-10 items-center justify-center gap-1.5 rounded-[8px] border border-[#A7F3D0] bg-[#ECFDF5] px-3 text-[12.5px] font-semibold text-[#065F46] hover:bg-[#D1FAE5] transition-colors whitespace-nowrap"
+            >
+              <MessageSquare className="h-4 w-4" />
+              <span>WhatsApp</span>
+            </a>
+          )}
+
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex h-11 md:h-10 flex-1 sm:flex-none items-center justify-center gap-2 rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[13px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] transition-colors whitespace-nowrap"
+            className="inline-flex h-11 md:h-10 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12.5px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] transition-colors whitespace-nowrap"
           >
             <Printer className="h-4 w-4 text-[#475569]" />
             <span>Print</span>
@@ -1145,62 +1229,127 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
         id="printable-rent-receipt"
         className="overflow-hidden rounded-[12px] border border-[#E2E8F0] bg-white"
       >
-        {/* Royal Indigo Top Accent */}
-        <div className="h-1.5 w-full bg-[#1D4ED8]" />
+        {/* Top Accent Bar */}
+        <div
+          className={`h-1.5 w-full ${
+            isVoidOrReversal
+              ? 'bg-[#B91C1C]'
+              : isExpenseEntry
+                ? 'bg-[#334155]'
+                : 'bg-[#1D4ED8]'
+          }`}
+        />
 
         <div className="p-4 sm:p-6 space-y-5">
+          {isVoidOrReversal && (
+            <div className="rounded-[10px] border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 text-[12px] font-semibold text-[#991B1B]">
+              {isReversalEntry
+                ? 'PAYMENT REVERSAL AUDIT NOTE — Not valid for Section 10(13A) HRA tax claims.'
+                : 'VOIDED / REVERSED RECEIPT — This payment was reversed and is NOT valid for HRA claims.'}
+            </div>
+          )}
+
           {/* Invoice Header */}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between border-b border-[#EDF2F7] pb-4">
             <div>
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.02em] text-[#1D4ED8]">
+              <div
+                className={`flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.02em] ${
+                  isVoidOrReversal
+                    ? 'text-[#B91C1C]'
+                    : isExpenseEntry
+                      ? 'text-[#334155]'
+                      : 'text-[#1D4ED8]'
+                }`}
+              >
                 <FileText className="h-3.5 w-3.5" />
-                <span>Section 10(13A) HRA Compliant Invoice</span>
+                <span>
+                  {isVoidOrReversal
+                    ? 'Voided / Audit Record'
+                    : isExpenseEntry
+                      ? 'Property Expense Record (Non-HRA)'
+                      : 'Section 10(13A) HRA Compliant Invoice'}
+                </span>
               </div>
               <h3 className="mt-1 text-[18px] font-bold tracking-[-0.01em] text-[#0F172A]">
-                Rent Receipt
+                {isReversalEntry
+                  ? 'Payment Reversal Note'
+                  : isVoidedReceipt
+                    ? 'Voided Rent Receipt'
+                    : isExpenseEntry
+                      ? 'Expense Voucher'
+                      : 'Rent Receipt'}
               </h3>
               <p className="mt-0.5 text-[12px] text-[#475569] tabular-nums">
-                Receipt Ref: <span className="font-semibold text-[#0F172A]">{entry.referenceId}</span>
+                {isExpenseEntry ? 'Voucher Ref: ' : 'Receipt Ref: '}
+                <span className="font-semibold text-[#0F172A]">{entry.referenceId || entry.id}</span>
               </p>
             </div>
 
             <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2">
-              <StatusBadge status={entry.status} />
+              {isVoidOrReversal ? (
+                <span className="inline-flex items-center rounded-[6px] border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1 text-[11px] font-bold text-[#B91C1C]">
+                  {isReversalEntry ? 'REVERSAL' : 'VOIDED'}
+                </span>
+              ) : (
+                <StatusBadge status={entry.status} />
+              )}
               <div className="text-right text-[12px] text-[#475569] tabular-nums">
                 Date: <span className="font-semibold text-[#0F172A]">{formatIndianDate(entry.date)}</span>
               </div>
             </div>
           </div>
 
-          {/* Landlord & Tenant Parties */}
-          <div className="grid grid-cols-1 gap-3 text-[13px]">
+          {/* Landlord & Tenant / Vendor Parties */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
             <div className="rounded-[8px] bg-[#F8F9FB] p-3.5">
-              <div className="text-[11px] font-semibold text-[#64748B]">Issued By (Landlord)</div>
+              <div className="text-[11px] font-semibold text-[#64748B]">
+                {isExpenseEntry ? 'Paid By (Landlord)' : 'Issued By (Landlord)'}
+              </div>
               <div className="mt-1 font-bold text-[#0F172A]">{landlordProfile.name}</div>
+              {landlordPan && (
+                <div className="mt-1 text-[12px] text-[#475569] tabular-nums">
+                  Landlord PAN: {landlordPan}
+                </div>
+              )}
               {landlordProfile.upiId && (
                 <div className="text-[12px] text-[#475569]">UPI: {landlordProfile.upiId}</div>
               )}
             </div>
 
             <div className="rounded-[8px] bg-[#F8F9FB] p-3.5">
-              <div className="text-[11px] font-semibold text-[#64748B]">Received From (Tenant)</div>
+              <div className="text-[11px] font-semibold text-[#64748B]">
+                {isExpenseEntry ? 'Paid To (Vendor / Payee)' : 'Received From (Tenant)'}
+              </div>
               <div className="mt-1 font-bold text-[#0F172A]">{entry.tenantName}</div>
-              {tenantPan && (
-                <div className="mt-1 text-[12px] text-[#475569] tabular-nums">
-                  PAN: {tenantPan}
+              {isExpenseEntry ? (
+                <div className="mt-1 text-[12px] text-[#475569]">
+                  Category:{' '}
+                  {entry.vendorCategory === 'Other' && entry.vendorCategoryComments
+                    ? `Other (${entry.vendorCategoryComments})`
+                    : entry.vendorCategory || entry.entryType}
                 </div>
-              )}
-              {tenant?.phone && (
-                <div className="text-[12px] text-[#475569] tabular-nums">
-                  +91 {formatIndianPhone(tenant.phone)}
-                </div>
+              ) : (
+                <>
+                  {tenantPan && (
+                    <div className="mt-1 text-[12px] text-[#475569] tabular-nums">
+                      Tenant PAN: {tenantPan}
+                    </div>
+                  )}
+                  {tenant?.phone && (
+                    <div className="text-[12px] text-[#475569] tabular-nums">
+                      +91 {formatIndianPhone(tenant.phone)}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
 
-          {/* Demised Premises Address */}
+          {/* Premises Address */}
           <div className="border-y border-[#EDF2F7] py-3 text-[13px]">
-            <div className="text-[11px] font-semibold text-[#64748B]">Demised Premises Address</div>
+            <div className="text-[11px] font-semibold text-[#64748B]">
+              {isExpenseEntry ? 'Property / Unit' : 'Demised Premises Address'}
+            </div>
             <div className="mt-0.5 font-medium text-[#0F172A]">
               {unit?.title ?? 'Unit'}
               {property?.address ? ` — ${property.address}` : ''}
@@ -1233,11 +1382,29 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
                 ))}
               </tbody>
               <tfoot>
-                <tr className="border-t border-[#E2E8F0] bg-[#FAF8FF]">
+                <tr
+                  className={`border-t border-[#E2E8F0] ${
+                    isVoidOrReversal ? 'bg-[#FEF2F2]' : 'bg-[#FAF8FF]'
+                  }`}
+                >
                   <td colSpan={2} className="py-3 pl-3 pr-2 font-semibold text-[#0F172A]">
-                    Total Settled ({entry.mode})
+                    {isReversalEntry
+                      ? `Reversed Amount (${entry.mode})`
+                      : isVoidedReceipt
+                        ? `Voided Amount (${entry.mode})`
+                        : isExpenseEntry
+                          ? `Total Expense Paid (${entry.mode})`
+                          : `Total Settled (${entry.mode})`}
                   </td>
-                  <td className="py-3 pl-2 pr-3 text-right text-[15px] font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap">
+                  <td
+                    className={`py-3 pl-2 pr-3 text-right text-[15px] font-bold tabular-nums whitespace-nowrap ${
+                      isVoidOrReversal
+                        ? 'text-[#B91C1C] line-through'
+                        : isExpenseEntry
+                          ? 'text-[#334155]'
+                          : 'text-[#1D4ED8]'
+                    }`}
+                  >
                     {formatINR(entry.totalAmount)}
                   </td>
                 </tr>
@@ -1262,11 +1429,15 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
           {/* Declaration & Signatory Footer */}
           <div className="flex flex-col gap-3 border-t border-[#EDF2F7] pt-3.5 text-[11px] text-[#64748B]">
             <p className="leading-4">
-              Valid for Income Tax HRA exemption claims under Section 10(13A) of the Income Tax Act, 1961.
+              {isVoidOrReversal
+                ? 'This payment was reversed in Asset Track Cloud and is retained for audit history only. Not valid for Income Tax HRA claims.'
+                : isExpenseEntry
+                  ? 'Personal bookkeeping voucher for property operating/maintenance expenses. Not a tenant HRA rent receipt.'
+                  : 'Valid for Income Tax HRA exemption claims under Section 10(13A) of the Income Tax Act, 1961.'}
             </p>
             <div>
               <div className="font-semibold text-[#0F172A]">{landlordProfile.name}</div>
-              <div>Authorized Landlord / Estate Manager</div>
+              <div>Authorized Landlord / Property Manager</div>
             </div>
           </div>
         </div>
@@ -2174,8 +2345,16 @@ export const AddPropertyUnitSheet: React.FC<AddPropertyUnitSheetProps> = ({
     propAddress?: string;
   }>({});
 
+  const initPropUnitRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      initPropUnitRef.current = null;
+      return;
+    }
+    const key = `${initialPropertyId ?? 'default'}|${properties.length > 0 ? 'has_props' : 'empty'}`;
+    if (initPropUnitRef.current === key) return;
+    initPropUnitRef.current = key;
+
     if (properties.length === 0) {
       setEntryMode('property');
       setPropertyId('');
@@ -2762,8 +2941,15 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
     amount?: string;
   }>({});
 
+  const initExpenseRef = useRef(false);
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      initExpenseRef.current = false;
+      return;
+    }
+    if (initExpenseRef.current) return;
+    initExpenseRef.current = true;
+
     setUnitId(units[0]?.id ?? '');
     setEntryType('Utility Bill');
     setVendorCategory('Electricity Bill');
@@ -3086,8 +3272,16 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
     idProof?: string;
   }>({});
 
+  const initOnboardRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      initOnboardRef.current = null;
+      return;
+    }
+    const key = initialUnit?.id ?? 'default';
+    if (initOnboardRef.current === key) return;
+    initOnboardRef.current = key;
+
     const today = getTodayIstIso();
     const target = initialUnit ?? vacantFirst[0];
     if (target) {
@@ -3685,8 +3879,15 @@ export const EditPropertySheet: React.FC<EditPropertySheetProps> = ({
     address?: string;
   }>({});
 
+  const initEditPropRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isOpen || !property) return;
+    if (!isOpen || !property) {
+      initEditPropRef.current = null;
+      return;
+    }
+    if (initEditPropRef.current === property.id) return;
+    initEditPropRef.current = property.id;
+
     setName(property.name);
     setPropertyType(property.propertyType);
     setCity(CITY_OPTIONS.includes(property.city) ? property.city : 'Other');
@@ -3954,8 +4155,15 @@ export const EditUnitSheet: React.FC<EditUnitSheetProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errors, setErrors] = useState<{ title?: string; rent?: string; dueDay?: string }>({});
 
+  const initEditUnitRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isOpen || !unit) return;
+    if (!isOpen || !unit) {
+      initEditUnitRef.current = null;
+      return;
+    }
+    if (initEditUnitRef.current === unit.id) return;
+    initEditUnitRef.current = unit.id;
+
     setTitle(unit.title);
     setMonthlyRent(unit.monthlyRent);
     setMonthlyMaintenance(unit.monthlyMaintenance);
@@ -4312,8 +4520,15 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
     idProof?: string;
   }>({});
 
+  const initEditTenantRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isOpen || !tenant) return;
+    if (!isOpen || !tenant) {
+      initEditTenantRef.current = null;
+      return;
+    }
+    if (initEditTenantRef.current === tenant.id) return;
+    initEditTenantRef.current = tenant.id;
+
     setName(tenant.name);
     setPhone(tenant.phone.replace(/\D/g, '').slice(-10));
     const initialPan =
@@ -4775,8 +4990,15 @@ export const MoveOutSettlementSheet: React.FC<MoveOutSettlementSheetProps> = ({
 
   const securityDepositHeld = unit?.securityDeposit ?? 0;
 
+  const initMoveOutRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isOpen || !tenant) return;
+    if (!isOpen || !tenant) {
+      initMoveOutRef.current = null;
+      return;
+    }
+    if (initMoveOutRef.current === tenant.id) return;
+    initMoveOutRef.current = tenant.id;
+
     setMoveOutDateIso(getTodayIstIso());
     setUnpaidRentDeduction(Math.max(0, Math.round(openRentBalance)));
     setUtilityDeduction(Math.max(0, Math.round(unit?.utilityPending ?? 0)));

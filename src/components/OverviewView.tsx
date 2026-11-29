@@ -34,8 +34,8 @@ import {
 } from '../utils/formatters';
 import {
   calculateProratedRentForMoveIn,
+  computePortfolioCycleMetrics,
   formatBillingCycleLabel,
-  PROPOSED_GRACE_POLICY,
   shiftBillingCycle,
   toDateOnlyInTimeZone,
 } from '../domain/rentWorkflow';
@@ -50,14 +50,16 @@ interface OverviewViewProps {
   obligations?: RentObligation[];
   ledger?: LedgerEntry[];
   cashflow: MonthlyCashflow[];
+  hasConfiguredProfile?: boolean;
   onRecordPayment: (unit: Unit) => void;
   onOpenWhatsApp: (unit: Unit, tenant: Tenant) => void;
   onQuickDial: (tenant: Tenant) => void;
   onSelectUnit: (unit: Unit) => void;
   onAssignTenant: (unit: Unit) => void;
   onNavigateTab: (tab: NavTab) => void;
+  onSelectProperty?: (propertyId: string) => void;
   onViewVacantUnits?: () => void;
-  onInspectMonthInPayments?: (monthIso: string) => void;
+  onInspectMonthInPayments?: (monthIso: string, statusFilter?: 'all' | 'paid' | 'due_soon' | 'overdue') => void;
   onApplyRenewal: (tenant: Tenant, unit: Unit) => Promise<void> | void;
   onGenerateObligations?: () => void;
   onAddProperty?: () => void;
@@ -78,12 +80,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   obligations = [],
   ledger = [],
   cashflow,
+  hasConfiguredProfile = false,
   onRecordPayment,
   onOpenWhatsApp,
   onQuickDial,
   onSelectUnit,
   onAssignTenant,
   onNavigateTab,
+  onSelectProperty,
   onViewVacantUnits,
   onInspectMonthInPayments,
   onApplyRenewal,
@@ -92,7 +96,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onInstalledToast,
   privacyMode = false,
   onTogglePrivacyMode,
-  isPro = true,
   onOpenMonthlyReport,
 }) => {
   const currentCycleIso = useMemo(
@@ -101,6 +104,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   );
   const [selectedMonthIso, setSelectedMonthIso] = useState<string>(currentCycleIso);
   const [renewingTenantId, setRenewingTenantId] = useState<string | null>(null);
+  const [isGeneratingCycle, setIsGeneratingCycle] = useState(false);
 
   const activeMonthLabel = useMemo(
     () => formatBillingCycleLabel(selectedMonthIso),
@@ -123,16 +127,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     () => new Map(tenants.map((t) => [t.id, t])),
     [tenants]
   );
-  const obligationByUnit = useMemo(() => {
+  const obligationByUnitForMonth = useMemo(() => {
     const map = new Map<string, RentObligation>();
-    obligations.forEach((o) => {
-      const existing = map.get(o.unitId);
-      if (!existing || o.balance > existing.balance) {
-        map.set(o.unitId, o);
-      }
-    });
+    obligations
+      .filter((o) => o.billingCycle === selectedMonthIso)
+      .forEach((o) => {
+        const existing = map.get(o.unitId);
+        if (!existing || o.balance > existing.balance) {
+          map.set(o.unitId, o);
+        }
+      });
     return map;
-  }, [obligations]);
+  }, [obligations, selectedMonthIso]);
 
   const metrics = useMemo(() => {
     const occupiedUnits = units.filter((u) => u.status !== 'vacant');
@@ -163,52 +169,33 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       )
       .reduce((sum, entry) => sum + entry.totalAmount, 0);
 
-    const liveProratedExpected = occupiedUnits.reduce((sum, u) => {
-      const ten = u.tenantId ? tenantMap.get(u.tenantId) : undefined;
-      return (
-        sum +
-        calculateProratedRentForMoveIn({
-          monthlyRentRupees: u.monthlyRent,
-          billingCycle: currentCycleIso,
-          leaseStartIso: ten?.leaseStart,
-        }).effectiveRentRupees +
-        u.monthlyMaintenance +
-        u.utilityPending
-      );
-    }, 0);
+    const unified = computePortfolioCycleMetrics({
+      monthIso: selectedMonthIso,
+      currentCycleIso,
+      units,
+      tenants,
+      obligations,
+    });
 
-    const expectedRent = isViewingCurrentMonth
-      ? monthObs.length > 0
-        ? monthObs.reduce((sum, o) => sum + o.amountDue, 0)
-        : liveProratedExpected
-      : monthObs.reduce((sum, o) => sum + o.amountDue, 0);
-
+    const expectedRent = unified.expectedRent;
     const monthObsCollected = monthObs.reduce((sum, o) => sum + o.amountReceived, 0);
     const collectedRent = isViewingCurrentMonth
-      ? monthObs.length > 0
-        ? Math.max(monthObsCollected, collectedFromLedger)
-        : collectedFromLedger > 0
-          ? collectedFromLedger
-          : occupiedUnits
-              .filter((u) => u.status === 'paid')
-              .reduce((sum, u) => sum + u.monthlyRent + u.monthlyMaintenance, 0)
+      ? Math.max(monthObsCollected, collectedFromLedger)
       : Math.max(collectedFromLedger, monthObsCollected);
 
-    const pendingUnits = occupiedUnits.filter(
-      (u) => u.status === 'overdue' || u.status === 'due_soon'
-    );
-    const pendingAmount = isViewingCurrentMonth
-      ? monthObs.length > 0
-        ? monthObs.reduce((sum, o) => sum + o.balance, 0)
-        : pendingUnits.reduce(
-            (sum, u) => sum + u.monthlyRent + u.monthlyMaintenance + u.utilityPending,
-            0
-          )
-      : monthObs.reduce((sum, o) => sum + o.balance, 0);
+    const pendingAmount = unified.pendingFromObligations;
+    const coveredUnitIds = new Set(monthObs.map((o) => o.unitId));
+    const uncoveredPendingUnits = isViewingCurrentMonth
+      ? occupiedUnits.filter(
+          (u) => !coveredUnitIds.has(u.id) && (u.status === 'overdue' || u.status === 'due_soon')
+        )
+      : [];
+    const pendingCount =
+      monthObs.filter((o) => o.balance > 0).length + uncoveredPendingUnits.length;
+    const overdueCount =
+      monthObs.filter((o) => o.uiStatus === 'overdue' && o.balance > 0).length +
+      uncoveredPendingUnits.filter((u) => u.status === 'overdue').length;
 
-    const overdueCount = isViewingCurrentMonth
-      ? occupiedUnits.filter((u) => u.status === 'overdue').length
-      : monthObs.filter((o) => o.uiStatus === 'overdue' && o.balance > 0).length;
     const totalDeposits = occupiedUnits.reduce((sum, u) => sum + u.securityDeposit, 0);
     const occupancyPct = units.length > 0 ? (occupiedUnits.length / units.length) * 100 : 0;
     const vacancyPct = units.length > 0 ? (vacantUnits.length / units.length) * 100 : 0;
@@ -222,12 +209,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       expectedRent,
       collectedRent,
       expensesAmount: expensesFromLedger,
-      collectionPct: expectedRent > 0 ? Math.round((collectedRent / expectedRent) * 100) : collectedRent > 0 ? 100 : 0,
+      collectionPct:
+        expectedRent > 0
+          ? Math.round((collectedRent / expectedRent) * 100)
+          : collectedRent > 0
+            ? 100
+            : 0,
       pendingAmount,
-      pendingCount: isViewingCurrentMonth
-        ? pendingUnits.length
-        : monthObs.filter((o) => o.balance > 0).length,
+      pendingCount,
       overdueCount,
+      uncoveredOccupiedCount: unified.uncoveredOccupiedCount,
       totalDeposits,
       occupiedCount: occupiedUnits.length,
       vacantCount: vacantUnits.length,
@@ -236,17 +227,48 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       vacantAskingRent,
       hasMonthData,
     };
-  }, [units, tenantMap, obligations, ledger, selectedMonthIso, isViewingCurrentMonth, currentCycleIso]);
+  }, [units, tenants, obligations, ledger, selectedMonthIso, isViewingCurrentMonth, currentCycleIso]);
 
   const priorityQueue = useMemo(() => {
-    return units
-      .filter((u) => u.status === 'overdue' || u.status === 'due_soon')
-      .sort((a, b) => {
-        if (a.status === 'overdue' && b.status !== 'overdue') return -1;
-        if (b.status === 'overdue' && a.status !== 'overdue') return 1;
-        return (b.overdueDays ?? 0) - (a.overdueDays ?? 0);
-      });
-  }, [units]);
+    const unitById = new Map(units.map((u) => [u.id, u]));
+    if (!isViewingCurrentMonth) {
+      return obligations
+        .filter((o) => o.billingCycle === selectedMonthIso && o.balance > 0)
+        .map((o) => ({
+          unit: unitById.get(o.unitId),
+          obligation: o,
+        }))
+        .filter((item): item is { unit: Unit; obligation: RentObligation } => Boolean(item.unit))
+        .sort((a, b) => {
+          if (a.obligation.uiStatus === 'overdue' && b.obligation.uiStatus !== 'overdue') return -1;
+          if (b.obligation.uiStatus === 'overdue' && a.obligation.uiStatus !== 'overdue') return 1;
+          return b.obligation.balance - a.obligation.balance;
+        });
+    }
+
+    const items: Array<{ unit: Unit; obligation?: RentObligation }> = [];
+    const seen = new Set<string>();
+    for (const o of obligations) {
+      if (o.billingCycle !== selectedMonthIso || o.balance <= 0) continue;
+      const u = unitById.get(o.unitId);
+      if (!u) continue;
+      seen.add(u.id);
+      items.push({ unit: u, obligation: o });
+    }
+    for (const u of units) {
+      if (seen.has(u.id)) continue;
+      if (u.status === 'overdue' || u.status === 'due_soon') {
+        items.push({ unit: u, obligation: obligationByUnitForMonth.get(u.id) });
+      }
+    }
+    return items.sort((a, b) => {
+      const aOverdue = (a.obligation?.uiStatus ?? a.unit.status) === 'overdue';
+      const bOverdue = (b.obligation?.uiStatus ?? b.unit.status) === 'overdue';
+      if (aOverdue && !bOverdue) return -1;
+      if (bOverdue && !aOverdue) return 1;
+      return (b.unit.overdueDays ?? 0) - (a.unit.overdueDays ?? 0);
+    });
+  }, [units, obligations, selectedMonthIso, isViewingCurrentMonth, obligationByUnitForMonth]);
 
   const upcomingRenewals = useMemo(() => {
     return tenants
@@ -268,11 +290,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       windowCycles.push(shiftBillingCycle(selectedMonthIso, offset));
     }
     return windowCycles.map((cycleIso) => {
-      const cycleObs = obligations.filter((o) => o.billingCycle === cycleIso);
+      const unified = computePortfolioCycleMetrics({
+        monthIso: cycleIso,
+        currentCycleIso,
+        units,
+        tenants,
+        obligations,
+      });
       const monthEntries = ledger.filter(
         (entry) => (entry.billingCycleIso || entry.date.slice(0, 7)) === cycleIso
       );
-      const expected = cycleObs.reduce((sum, o) => sum + o.amountDue, 0);
       const collected = monthEntries
         .filter(
           (entry) =>
@@ -294,12 +321,54 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       return {
         month: formatBillingCycleLabel(cycleIso).slice(0, 3),
         monthIso: cycleIso,
-        expected,
+        expected: unified.expectedRent,
         collected,
         expenses,
       };
     });
-  }, [isViewingCurrentMonth, cashflow, selectedMonthIso, obligations, ledger]);
+  }, [isViewingCurrentMonth, cashflow, selectedMonthIso, currentCycleIso, units, tenants, obligations, ledger]);
+
+  const onboardingSteps = useMemo(() => {
+    const hasProperties = properties.length > 0;
+    const hasUnits = units.length > 0;
+    const hasTenants = tenants.length > 0;
+    const steps = [
+      {
+        id: 'property',
+        label: 'Add your first property',
+        done: hasProperties,
+        actionLabel: 'Add Property',
+        onAction: () => (onAddProperty ? onAddProperty() : onNavigateTab('properties')),
+      },
+      {
+        id: 'unit',
+        label: 'Add a rental unit & monthly rent',
+        done: hasUnits,
+        actionLabel: 'Add Unit',
+        onAction: () => (onAddProperty ? onAddProperty() : onNavigateTab('properties')),
+      },
+      {
+        id: 'tenant',
+        label: 'Onboard a tenant with lease details',
+        done: hasTenants,
+        actionLabel: 'Onboard',
+        onAction: () => {
+          const firstVacant = units.find((u) => u.status === 'vacant');
+          if (firstVacant) onAssignTenant(firstVacant);
+          else onNavigateTab('tenants');
+        },
+      },
+      {
+        id: 'profile',
+        label: 'Set UPI ID & optional Landlord PAN for HRA receipts',
+        done: hasConfiguredProfile,
+        actionLabel: 'Setup',
+        onAction: () => onNavigateTab('more'),
+      },
+    ];
+    const completed = steps.filter((s) => s.done).length;
+    return { steps, completed, show: completed < steps.length && (!hasTenants || !hasConfiguredProfile) };
+  }, [properties.length, units, tenants.length, hasConfiguredProfile, onAddProperty, onAssignTenant, onNavigateTab]);
 
   const maxChartVal = useMemo(() => {
     const max = Math.max(...displayedCashflow.map((m) => Math.max(m.expected, m.collected)), 100000);
@@ -330,7 +399,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </h1>
           <p className="mt-0.5 text-[13px] text-[#475569]">
             {activeMonthLabel} cycle · {properties.length}{' '}
-            {properties.length === 1 ? 'estate' : 'estates'} · {units.length}{' '}
+            {properties.length === 1 ? 'property' : 'properties'} · {units.length}{' '}
             {units.length === 1 ? 'unit' : 'units'}
           </p>
         </div>
@@ -421,15 +490,91 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         )}
       </div>
 
-      {/* Fresh Workspace Quick Onboarding */}
-      {properties.length === 0 && onAddProperty && (
-        <EmptyState
-          headline="Add Your First Property Estate"
-          description="Set up a residential building, villa, or commercial estate to track units, tenants, and monthly rent."
-          actionLabel="Add Property Estate"
-          onAction={onAddProperty}
-          icon={<Building2 className="h-6 w-6 text-[#1D4ED8]" />}
-        />
+      {/* Guided 4-Step Quick Setup Checklist for New Portfolios */}
+      {onboardingSteps.show && (
+        <section
+          aria-label="Quick setup checklist"
+          className="rounded-[16px] border border-[#BFDBFE] bg-white p-4 elevation-tier-1 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[15px] font-semibold text-[#0F172A]">
+                Get Started Checklist
+              </h2>
+              <p className="text-[12px] text-[#475569]">
+                Complete {onboardingSteps.steps.length - onboardingSteps.completed} more{' '}
+                {onboardingSteps.steps.length - onboardingSteps.completed === 1 ? 'step' : 'steps'} to run your monthly rent workflow smoothly.
+              </p>
+            </div>
+            <span className="rounded-full bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-bold text-[#1D4ED8] tabular-nums shrink-0">
+              {onboardingSteps.completed}/{onboardingSteps.steps.length}
+            </span>
+          </div>
+          <div className="divide-y divide-[#EDF2F7] rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB]">
+            {onboardingSteps.steps.map((step, idx) => (
+              <div key={step.id} className="flex items-center justify-between gap-2 px-3 py-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                      step.done
+                        ? 'bg-[#059669] text-white'
+                        : 'border border-[#CBD5E1] bg-white text-[#475569]'
+                    }`}
+                  >
+                    {step.done ? '✓' : idx + 1}
+                  </span>
+                  <span
+                    className={`text-[12.5px] truncate ${
+                      step.done ? 'line-through text-[#64748B]' : 'font-medium text-[#0F172A]'
+                    }`}
+                  >
+                    {step.label}
+                  </span>
+                </div>
+                {!step.done && (
+                  <button
+                    type="button"
+                    onClick={step.onAction}
+                    className="shrink-0 rounded-[7px] bg-[#1D4ED8] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#1E40AF] transition-colors whitespace-nowrap"
+                  >
+                    {step.actionLabel}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Auto-Prompt to Generate Missing Monthly Rent Dues */}
+      {isViewingCurrentMonth && metrics.uncoveredOccupiedCount > 0 && onGenerateObligations && (
+        <div className="flex items-center justify-between gap-3 rounded-[14px] border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-3 elevation-tier-1">
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-[#92400E]">
+              {activeMonthLabel} dues ready to generate
+            </div>
+            <p className="text-[11.5px] text-[#B45309]">
+              {metrics.uncoveredOccupiedCount} occupied{' '}
+              {metrics.uncoveredOccupiedCount === 1 ? 'unit does' : 'units do'} not have a rent cycle bill yet.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={isGeneratingCycle}
+            onClick={async () => {
+              setIsGeneratingCycle(true);
+              try {
+                await onGenerateObligations();
+              } finally {
+                setIsGeneratingCycle(false);
+              }
+            }}
+            className="inline-flex h-9 shrink-0 items-center gap-1 rounded-[8px] bg-[#D97706] px-3 text-[12px] font-semibold text-white hover:bg-[#B45309] disabled:opacity-60 whitespace-nowrap"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{isGeneratingCycle ? 'Generating...' : 'Generate Dues'}</span>
+          </button>
+        </div>
       )}
 
       {/* Clear Empty State for Past Months With No Recorded Data */}
@@ -443,9 +588,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         />
       ) : (
         <>
-          {/* 2x2 Mobile KPI Grid */}
-          <section aria-label="Portfolio financial metrics" className="grid grid-cols-2 gap-3">
-            <div className="rounded-[14px] border border-[#E2E8F0] bg-white p-3.5 elevation-tier-1">
+          {/* Responsive KPI Grid (2x2 mobile, 4-up desktop) */}
+          <section aria-label="Portfolio financial metrics" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                onInspectMonthInPayments
+                  ? onInspectMonthInPayments(selectedMonthIso, 'paid')
+                  : onNavigateTab('payments')
+              }
+              className="text-left rounded-[14px] border border-[#E2E8F0] bg-white p-3.5 elevation-tier-1 hover:border-[#BFDBFE] transition-colors"
+            >
               <div className="flex items-center justify-between gap-1">
                 <span className="text-[12px] font-medium text-[#475569]">Collected</span>
                 <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#065F46] tabular-nums">
@@ -465,9 +618,20 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   {metrics.collectionPct}% of {formatDisplayINR(metrics.expectedRent, privacyMode)}
                 </div>
               </div>
-            </div>
+            </button>
 
-            <div className="rounded-[14px] border border-[#E2E8F0] bg-white p-3.5 elevation-tier-1">
+            <button
+              type="button"
+              onClick={() =>
+                onInspectMonthInPayments
+                  ? onInspectMonthInPayments(
+                      selectedMonthIso,
+                      metrics.overdueCount > 0 ? 'overdue' : 'due_soon'
+                    )
+                  : onNavigateTab('payments')
+              }
+              className="text-left rounded-[14px] border border-[#E2E8F0] bg-white p-3.5 elevation-tier-1 hover:border-[#BFDBFE] transition-colors"
+            >
               <div className="flex items-center justify-between gap-1">
                 <span className="text-[12px] font-medium text-[#475569]">Pending</span>
                 {metrics.overdueCount > 0 ? (
@@ -484,7 +648,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   ? `${metrics.pendingCount} ${metrics.pendingCount === 1 ? 'unit' : 'units'} incl. utilities`
                   : 'Zero pending dues'}
               </p>
-            </div>
+            </button>
 
             <div className="rounded-[14px] border border-[#E2E8F0] bg-white p-3.5 elevation-tier-1">
               <div className="flex items-center justify-between gap-1">
@@ -497,7 +661,15 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <p className="mt-2 text-[11px] text-[#64748B]">Excluded from dues</p>
             </div>
 
-            <div className="rounded-[14px] border border-[#E2E8F0] bg-white p-3.5 elevation-tier-1">
+            <button
+              type="button"
+              onClick={() =>
+                metrics.vacantCount > 0 && onViewVacantUnits
+                  ? onViewVacantUnits()
+                  : onNavigateTab('properties')
+              }
+              className="text-left rounded-[14px] border border-[#E2E8F0] bg-white p-3.5 elevation-tier-1 hover:border-[#BFDBFE] transition-colors"
+            >
               <div className="flex items-center justify-between gap-1">
                 <span className="text-[12px] font-medium text-[#475569]">Occupancy</span>
                 <span className="text-[11px] font-semibold text-[#065F46] tabular-nums">
@@ -517,7 +689,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     ? `${metrics.vacantCount} vacant ${metrics.vacantCount === 1 ? 'unit' : 'units'}`
                     : '100% occupied'}
               </p>
-            </div>
+            </button>
           </section>
 
           {/* Portfolio Vacancy Summary Card */}
@@ -627,28 +799,34 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           {/* PWA Install Prompt (auto-hides when installed) */}
           <PWAInstallPromptCard onInstalled={onInstalledToast} />
 
+      {/* Main Desktop 2-Column Section: Priority Queue & Collection Trajectory */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
       {/* Priority Rent Queue */}
       <section className="rounded-[16px] border border-[#E2E8F0] bg-white elevation-tier-1 overflow-hidden">
         <div className="flex items-center justify-between gap-3 border-b border-[#EDF2F7] px-4 py-3.5">
           <div>
             <h2 className="text-[16px] font-semibold text-[#0F172A]">Priority Rent Queue</h2>
             <p className="text-[11px] text-[#475569]">
-              Grace rule (proposed): Amber {PROPOSED_GRACE_POLICY.amberRangeExample}, Red {PROPOSED_GRACE_POLICY.redStartsExample}+
+              {activeMonthLabel} open &amp; overdue rent dues
             </p>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            {onGenerateObligations && (
+            {onGenerateObligations && isViewingCurrentMonth && (
               <button
                 type="button"
                 onClick={onGenerateObligations}
                 className="min-h-[44px] px-2 text-[12px] font-semibold text-[#475569] hover:text-[#0F172A] whitespace-nowrap"
               >
-                + Cycle
+                Generate Dues
               </button>
             )}
             <button
               type="button"
-              onClick={() => onNavigateTab('payments')}
+              onClick={() =>
+                onInspectMonthInPayments
+                  ? onInspectMonthInPayments(selectedMonthIso)
+                  : onNavigateTab('payments')
+              }
               className="min-h-[44px] px-2 text-[13px] font-semibold text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap"
             >
               View All
@@ -661,7 +839,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             {units.length === 0 ? (
               <EmptyState
                 headline="No Units Added Yet"
-                description="Add a property estate and residential or commercial units to start tracking monthly rent cycles."
+                description="Add a property and residential or commercial units to start tracking monthly rent cycles."
                 actionLabel={onAddProperty ? 'Add Property / Unit' : 'Go to Properties'}
                 onAction={onAddProperty ?? (() => onNavigateTab('properties'))}
                 icon={<Building2 className="h-6 w-6 text-[#1D4ED8]" />}
@@ -690,14 +868,21 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </div>
         ) : (
           <div className="divide-y divide-[#EDF2F7]">
-            {priorityQueue.map((unit) => {
+            {priorityQueue.map(({ unit, obligation: obl }) => {
               const property = propertyMap.get(unit.propertyId);
               const tenant = unit.tenantId ? tenantMap.get(unit.tenantId) : undefined;
-              const obl = obligationByUnit.get(unit.id);
-              const totalDue = obl ? obl.balance : unit.monthlyRent + unit.utilityPending;
+              const proratedFallback = calculateProratedRentForMoveIn({
+                monthlyRentRupees: unit.monthlyRent,
+                billingCycle: selectedMonthIso,
+                leaseStartIso: tenant?.leaseStart,
+              }).effectiveRentRupees;
+              const totalDue = obl
+                ? obl.balance
+                : proratedFallback + unit.monthlyMaintenance + unit.utilityPending;
+              const rowStatus = obl ? obl.uiStatus : unit.status;
 
               return (
-                <div key={unit.id} className="px-4 py-3.5 space-y-3">
+                <div key={obl ? obl.id : unit.id} className="px-4 py-3.5 space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <button
                       type="button"
@@ -709,7 +894,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                           {unit.title}
                         </span>
                         <StatusBadge
-                          status={unit.status}
+                          status={rowStatus}
                           dueInDays={unit.dueInDays}
                           overdueDays={unit.overdueDays}
                         />
@@ -876,7 +1061,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   className="inline-flex min-h-[36px] items-center gap-1 text-[11px] font-semibold text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap"
                 >
                   <FileText className="h-3.5 w-3.5" />
-                  <span>{isPro ? 'Monthly Report' : 'Monthly Report'}</span>
+                  <span>Monthly Report</span>
                 </button>
               )}
               {onInspectMonthInPayments && (
@@ -923,11 +1108,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <button
                 key={prop.id}
                 type="button"
-                onClick={() => onNavigateTab('properties')}
-                className="text-left rounded-[8px] bg-[#F8F9FB] px-3 py-2 hover:bg-[#F1F4F8] transition-colors"
+                onClick={() =>
+                  onSelectProperty ? onSelectProperty(prop.id) : onNavigateTab('properties')
+                }
+                className="text-left rounded-[8px] bg-[#F8F9FB] px-3 py-2 hover:bg-[#EFF6FF] transition-colors"
               >
                 <div className="text-[11px] font-semibold text-[#475569] truncate">
-                  {prop.city} · {propUnits.length} {propUnits.length === 1 ? 'unit' : 'units'}
+                  {prop.name} · {propUnits.length} {propUnits.length === 1 ? 'unit' : 'units'}
                 </div>
                 <div className="mt-0.5 text-[14px] font-bold text-[#0F172A] tabular-nums">
                   {formatDisplayINR(propRent, privacyMode)}
@@ -937,7 +1124,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           })}
         </div>
       </section>
+      </div>
 
+      {/* Bottom Desktop 2-Column Section: Vacancy Watchlist & Upcoming Renewals */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
       {/* Vacant Units */}
       <section className="rounded-[16px] border border-[#E2E8F0] bg-white elevation-tier-1 overflow-hidden">
         <div className="flex items-center justify-between gap-2 border-b border-[#EDF2F7] px-4 py-3.5">
@@ -1068,6 +1258,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </div>
         )}
       </section>
+      </div>
         </>
       )}
     </div>

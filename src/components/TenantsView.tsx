@@ -20,6 +20,7 @@ import {
   getInitials,
 } from '../utils/formatters';
 import { filterTenantsByQuery } from '../utils/tenantSearch';
+import { buildWhatsAppClickToChatUrl } from '../domain/rentWorkflow';
 import { StatusBadge } from './StatusBadge';
 import { EmptyState } from './StateViews';
 
@@ -220,7 +221,7 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
           icon={<Users className="h-6 w-6" />}
         />
       ) : (
-        <div className="space-y-3.5">
+        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2 lg:items-start">
           {filteredTenants.map((tenant) => {
             const isExTenant = viewTab === 'ex_tenants';
             const unit = unitMap.get(tenant.unitId);
@@ -430,7 +431,7 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                     <Phone className="h-3.5 w-3.5 text-[#475569]" />
                     <span>Call</span>
                   </button>
-                  {!isExTenant && unit && (
+                  {!isExTenant && unit ? (
                     <>
                       <button
                         type="button"
@@ -449,7 +450,24 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                         Lease
                       </button>
                     </>
-                  )}
+                  ) : (() => {
+                    const waUrl = buildWhatsAppClickToChatUrl(
+                      tenant.phone,
+                      `Namaste ${tenant.name.split(/\s+/)[0] || tenant.name},`
+                    );
+                    return waUrl ? (
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`Message ${tenant.name} on WhatsApp`}
+                        className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12px] font-semibold text-[#059669] hover:bg-[#ECFDF5] transition-colors"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5" />
+                        <span>WhatsApp</span>
+                      </a>
+                    ) : null;
+                  })()}
                 </div>
               </article>
             );

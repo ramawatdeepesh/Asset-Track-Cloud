@@ -4,6 +4,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -266,6 +267,8 @@ async function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+const MAX_CLOUD_ATTACHMENT_DATA_URL_LEN = 430_000;
+
 async function storeCloudAttachmentLocally(
   uid: string,
   file: File,
@@ -278,19 +281,62 @@ async function storeCloudAttachmentLocally(
   if (file.size <= 0 || file.size > MAX_DOC_BYTES) {
     throw new Error(`${label} exceeds 15 MB limit.`);
   }
-  const dataUrl = await readFileAsDataUrl(file);
+
+  let dataUrl: string;
+  let mimeType = file.type || 'application/pdf';
+  let fileName = clampStr(file.name, 200) || `${prefix}.pdf`;
+
+  if (file.type && file.type.startsWith('image/')) {
+    try {
+      const compressed = await compressImageFileToDataUrl(file);
+      dataUrl = compressed.dataUrl;
+      mimeType = compressed.mimeType;
+      fileName = clampStr(compressed.fileName || file.name, 200) || `${prefix}.jpg`;
+    } catch {
+      dataUrl = await readFileAsDataUrl(file);
+    }
+  } else {
+    dataUrl = await readFileAsDataUrl(file);
+  }
+
   const docId = makeSecureRandomId(prefix);
+  const createdAtIso = new Date().toISOString();
   const record: LocalReceiptDocument = {
     docId,
-    fileName: clampStr(file.name, 200) || `${prefix}.pdf`,
-    mimeType: file.type || 'application/octet-stream',
-    byteSize: file.size,
+    fileName,
+    mimeType,
+    byteSize: dataUrl.length,
     dataUrl,
-    createdAtIso: new Date().toISOString(),
+    createdAtIso,
   };
+
   if (hasIndexedDb()) {
-    await idbPut(STORE_ENCRYPTED_DOCS, `${CLOUD_DOC_KEY_PREFIX}${uid}:${docId}`, record);
+    await idbPut(STORE_ENCRYPTED_DOCS, `${CLOUD_DOC_KEY_PREFIX}${uid}:${docId}`, record).catch(
+      () => {}
+    );
   }
+
+  // Sync compressed images and PDFs within Firestore doc limits to Cloud so every device can preview them
+  if (
+    dataUrl.length >= 24 &&
+    dataUrl.length <= MAX_CLOUD_ATTACHMENT_DATA_URL_LEN &&
+    ALLOWED_DOC_MIMES.has(mimeType)
+  ) {
+    try {
+      await setDoc(doc(db, 'users', uid, 'attachments', docId), {
+        id: docId,
+        ownerId: uid,
+        fileName,
+        mimeType,
+        dataUrl,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Keep local IndexedDB copy if offline or cloud attachment write fails
+    }
+  }
+
   return record;
 }
 
@@ -298,12 +344,39 @@ export async function getCloudAttachmentDoc(
   uid: string,
   docId: string
 ): Promise<LocalReceiptDocument | null> {
-  if (!hasIndexedDb()) return null;
-  const found = await idbGet<LocalReceiptDocument>(
-    STORE_ENCRYPTED_DOCS,
-    `${CLOUD_DOC_KEY_PREFIX}${uid}:${docId}`
-  ).catch(() => null);
-  return found ?? null;
+  if (!docId) return null;
+  if (hasIndexedDb()) {
+    const found = await idbGet<LocalReceiptDocument>(
+      STORE_ENCRYPTED_DOCS,
+      `${CLOUD_DOC_KEY_PREFIX}${uid}:${docId}`
+    ).catch(() => null);
+    if (found) return found;
+  }
+
+  // Fallback to Cloud Firestore attachments subcollection for cross-device sync
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'attachments', docId));
+    if (!snap.exists()) return null;
+    const data = snap.data() as DocumentData;
+    const dataUrl = typeof data.dataUrl === 'string' ? data.dataUrl : '';
+    if (!dataUrl) return null;
+    const rec: LocalReceiptDocument = {
+      docId: String(data.id || snap.id),
+      fileName: String(data.fileName || 'document'),
+      mimeType: String(data.mimeType || 'application/pdf'),
+      byteSize: dataUrl.length,
+      dataUrl,
+      createdAtIso: timestampToIso(data.createdAt) || new Date().toISOString(),
+    };
+    if (hasIndexedDb()) {
+      await idbPut(STORE_ENCRYPTED_DOCS, `${CLOUD_DOC_KEY_PREFIX}${uid}:${docId}`, rec).catch(
+        () => {}
+      );
+    }
+    return rec;
+  } catch {
+    return null;
+  }
 }
 
 async function loadAllCloudAttachmentsLocally(
@@ -429,6 +502,7 @@ export function subscribeCloudPortfolio(
           profile = {
             name: typeof data.name === 'string' && data.name ? data.name : 'My Rental Portfolio',
             upiId: typeof data.upiId === 'string' ? data.upiId : '',
+            pan: typeof data.pan === 'string' && data.pan.trim() ? data.pan.trim().toUpperCase() : undefined,
           };
           lastBackupAtIso = typeof data.lastBackupAtIso === 'string' ? data.lastBackupAtIso : undefined;
           workspaceCreatedAtIso = timestampToIso(data.createdAt);
@@ -602,6 +676,7 @@ export function subscribeCloudPortfolio(
               id: String(data.id || d.id),
               unitId: String(data.unitId || ''),
               propertyId: String(data.propertyId || ''),
+              tenantId: typeof data.tenantId === 'string' && data.tenantId ? data.tenantId : undefined,
               tenantName: String(data.tenantName || ''),
               billingCycle: String(data.billingCycle || ''),
               billingCycleIso:
@@ -742,10 +817,12 @@ export async function updateCloudProfile(
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
+    const cleanPan = clampStr((profile.pan ?? '').toUpperCase(), 24);
     const batch = writeBatch(db);
     batch.update(doc(db, 'users', uid), {
       name: clampStr(profile.name, 140) || 'My Rental Portfolio',
       upiId: clampStr(profile.upiId, 120),
+      pan: cleanPan,
       email: clampStr(userEmail ?? '', 160),
       updatedAt: serverTimestamp(),
     });
@@ -1000,22 +1077,22 @@ export async function archiveCloudProperty(
   current: CloudPortfolioState
 ): Promise<void> {
   const path = `users/${uid}/properties/${params.property.id}`;
-  try {
-    const targetUnits = current.units.filter((u) => u.propertyId === params.property.id);
-    const removedUnitIds = new Set(targetUnits.map((u) => u.id));
-    const unitById = new Map(targetUnits.map((u) => [u.id, u]));
-    const todayIso = toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata');
+  const targetUnits = current.units.filter((u) => u.propertyId === params.property.id);
+  const removedUnitIds = new Set(targetUnits.map((u) => u.id));
+  const unitById = new Map(targetUnits.map((u) => [u.id, u]));
+  const todayIso = toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata');
 
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'users', uid, 'properties', params.property.id));
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  ops.push((b) => b.delete(doc(db, 'users', uid, 'properties', params.property.id)));
 
-    for (const u of targetUnits) {
-      batch.delete(doc(db, 'users', uid, 'units', u.id));
-    }
+  for (const u of targetUnits) {
+    ops.push((b) => b.delete(doc(db, 'users', uid, 'units', u.id)));
+  }
 
-    for (const t of current.tenants) {
-      if (removedUnitIds.has(t.unitId)) {
-        batch.update(
+  for (const t of current.tenants) {
+    if (removedUnitIds.has(t.unitId)) {
+      ops.push((b) =>
+        b.update(
           doc(db, 'users', uid, 'tenants', t.id),
           stripUndefined({
             status: 'ex_tenant',
@@ -1026,35 +1103,36 @@ export async function archiveCloudProperty(
             lastPropertyName: clampStr(params.property.name, 140) || undefined,
             updatedAt: serverTimestamp(),
           })
-        );
-      }
+        )
+      );
     }
+  }
 
-    for (const ob of current.obligations) {
-      if (removedUnitIds.has(ob.unitId)) {
-        batch.delete(doc(db, 'users', uid, 'obligations', ob.id));
-      }
+  for (const ob of current.obligations) {
+    if (removedUnitIds.has(ob.unitId)) {
+      ops.push((b) => b.delete(doc(db, 'users', uid, 'obligations', ob.id)));
     }
+  }
 
-    for (const photo of current.photos) {
-      if (photo.propertyId === params.property.id) {
-        batch.delete(doc(db, 'users', uid, 'photos', photo.id));
-      }
+  for (const photo of current.photos) {
+    if (photo.propertyId === params.property.id) {
+      ops.push((b) => b.delete(doc(db, 'users', uid, 'photos', photo.id)));
     }
+  }
 
+  ops.push((b) =>
     queueActivity(
-      batch,
+      b,
       uid,
       'property.deleted',
       'property',
       params.property.id,
-      `Deleted estate "${params.property.name}" (${targetUnits.length} units removed)`,
+      `Deleted property "${params.property.name}" (${targetUnits.length} units removed)`,
       params.property.id
-    );
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+    )
+  );
+
+  await commitInChunks(ops, OperationType.DELETE, path);
 }
 
 export async function addCloudUnit(
@@ -1443,16 +1521,16 @@ export async function archiveCloudUnit(
   current: CloudPortfolioState
 ): Promise<void> {
   const path = `users/${uid}/units/${params.unit.id}`;
-  try {
-    const prop = current.properties.find((p) => p.id === params.unit.propertyId);
-    const todayIso = toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata');
+  const prop = current.properties.find((p) => p.id === params.unit.propertyId);
+  const todayIso = toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata');
 
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'users', uid, 'units', params.unit.id));
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  ops.push((b) => b.delete(doc(db, 'users', uid, 'units', params.unit.id)));
 
-    for (const t of current.tenants) {
-      if (t.unitId === params.unit.id) {
-        batch.update(
+  for (const t of current.tenants) {
+    if (t.unitId === params.unit.id) {
+      ops.push((b) =>
+        b.update(
           doc(db, 'users', uid, 'tenants', t.id),
           stripUndefined({
             status: 'ex_tenant',
@@ -1463,35 +1541,36 @@ export async function archiveCloudUnit(
             lastPropertyName: clampStr(prop?.name, 140) || undefined,
             updatedAt: serverTimestamp(),
           })
-        );
-      }
+        )
+      );
     }
+  }
 
-    for (const ob of current.obligations) {
-      if (ob.unitId === params.unit.id) {
-        batch.delete(doc(db, 'users', uid, 'obligations', ob.id));
-      }
+  for (const ob of current.obligations) {
+    if (ob.unitId === params.unit.id) {
+      ops.push((b) => b.delete(doc(db, 'users', uid, 'obligations', ob.id)));
     }
+  }
 
-    for (const photo of current.photos) {
-      if (photo.targetType === 'unit' && photo.targetId === params.unit.id) {
-        batch.delete(doc(db, 'users', uid, 'photos', photo.id));
-      }
+  for (const photo of current.photos) {
+    if (photo.targetType === 'unit' && photo.targetId === params.unit.id) {
+      ops.push((b) => b.delete(doc(db, 'users', uid, 'photos', photo.id)));
     }
+  }
 
+  ops.push((b) =>
     queueActivity(
-      batch,
+      b,
       uid,
       'unit.deleted',
       'unit',
       params.unit.id,
       `Deleted unit ${params.unit.unitCode}`,
       params.unit.propertyId
-    );
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+    )
+  );
+
+  await commitInChunks(ops, OperationType.DELETE, path);
 }
 
 export async function onboardCloudTenant(
@@ -2108,6 +2187,7 @@ export async function recordCloudPayment(
       id: paymentId,
       unitId: params.unit.id,
       propertyId: params.unit.propertyId,
+      tenantId: params.tenantId || tenant?.id || undefined,
       tenantName: clampStr(tenant?.name || 'Tenant', 140),
       billingCycle: formatBillingCycleLabel(baseOb.billingCycle),
       billingCycleIso: baseOb.billingCycle,
@@ -2242,10 +2322,21 @@ export async function reverseCloudPayment(
 
   try {
     const todayIso = toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata');
+    const matchedOb =
+      (target.obligationId
+        ? current.obligations.find((o) => o.id === target.obligationId)
+        : undefined) ??
+      (target.billingCycleIso
+        ? current.obligations.find(
+            (o) => o.unitId === target.unitId && o.billingCycle === target.billingCycleIso
+          )
+        : undefined);
+
     const reversalEntry: LedgerEntry = {
       id: reversalId,
       unitId: target.unitId,
       propertyId: target.propertyId,
+      tenantId: target.tenantId,
       tenantName: clampStr(target.tenantName, 140),
       billingCycle: clampStr(target.billingCycle, 40),
       billingCycleIso: target.billingCycleIso,
@@ -2259,12 +2350,12 @@ export async function reverseCloudPayment(
         target.referenceId ? `REV-${target.referenceId}` : `REV-${target.id.slice(-6)}`,
         120
       ),
-      status: 'due_soon',
+      status: 'paid',
       notes: clampStr(`Reversal: ${cleanReason}`, 500),
       entryKind: 'reversal',
       receiptStatus: 'posted',
       reversesId: target.id,
-      obligationId: target.obligationId,
+      obligationId: matchedOb?.id ?? target.obligationId,
       recordedByName: clampStr(current.profile.name || 'Owner (Cloud)', 140),
       recordedAtIso: new Date().toISOString(),
     };
@@ -2291,36 +2382,51 @@ export async function reverseCloudPayment(
       })
     );
 
-    if (target.obligationId) {
-      const ob = current.obligations.find((o) => o.id === target.obligationId);
-      if (ob) {
-        const { obligation: reconciledOb } = reconcileObligationWithPayments({
-          obligation: ob,
-          entries: nextLedger,
-          referenceDateIso: todayIso,
-        });
-        batch.update(
-          doc(db, 'users', uid, 'obligations', ob.id),
-          stripUndefined({
-            amountReceived: reconciledOb.amountReceived,
-            balance: reconciledOb.balance,
-            overpaymentCredit: reconciledOb.overpaymentCredit,
-            obligationStatus: reconciledOb.obligationStatus,
-            uiStatus: reconciledOb.uiStatus,
-            paymentCount: reconciledOb.paymentCount,
-            updatedAt: serverTimestamp(),
-          })
-        );
-      }
+    let nextUnitStatus: Unit['status'] | undefined;
+    if (matchedOb) {
+      const { obligation: reconciledOb } = reconcileObligationWithPayments({
+        obligation: matchedOb,
+        entries: nextLedger,
+        referenceDateIso: todayIso,
+      });
+      nextUnitStatus = reconciledOb.uiStatus;
+      batch.update(
+        doc(db, 'users', uid, 'obligations', matchedOb.id),
+        stripUndefined({
+          amountReceived: reconciledOb.amountReceived,
+          balance: reconciledOb.balance,
+          overpaymentCredit: reconciledOb.overpaymentCredit,
+          obligationStatus: reconciledOb.obligationStatus,
+          uiStatus: reconciledOb.uiStatus,
+          paymentCount: reconciledOb.paymentCount,
+          updatedAt: serverTimestamp(),
+        })
+      );
     }
 
     const restoredUtility = Math.abs(Math.round(target.utilityAmount || 0));
     const unit = current.units.find((u) => u.id === target.unitId);
-    if (unit && restoredUtility > 0) {
-      batch.update(doc(db, 'users', uid, 'units', unit.id), {
+    if (unit) {
+      const remainingSettledPayments = nextLedger
+        .filter(
+          (l) =>
+            l.unitId === unit.id &&
+            l.entryKind === 'payment' &&
+            l.receiptStatus !== 'reversed' &&
+            l.totalAmount > 0
+        )
+        .sort((a, b) => b.date.localeCompare(a.date));
+      const nextLastPaidDate = remainingSettledPayments[0]?.date ?? '';
+
+      const unitPatch: Record<string, unknown> = {
         utilityPending: unit.utilityPending + restoredUtility,
+        lastPaidDate: nextLastPaidDate,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (nextUnitStatus && unit.status !== 'vacant') {
+        unitPatch.status = nextUnitStatus;
+      }
+      batch.update(doc(db, 'users', uid, 'units', unit.id), unitPatch);
     }
 
     queueActivity(
@@ -2419,6 +2525,107 @@ export async function addCloudExpense(
     return expenseId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCloudExpense(
+  uid: string,
+  params: {
+    entry: LedgerEntry;
+    unit: Unit;
+    entryType: 'Utility Bill' | 'Maintenance Expense';
+    payee: string;
+    vendorCategory?: string;
+    vendorCategoryComments?: string;
+    amount: number;
+    mode: PaymentMode;
+    date: string;
+    notes: string;
+  }
+): Promise<void> {
+  const cleanPayee = clampStr(params.payee, 140);
+  if (!cleanPayee) {
+    throw new Error('Enter a payee or vendor name.');
+  }
+  if (!Number.isFinite(params.amount) || Math.round(params.amount) <= 0) {
+    throw new Error('Expense amount must be greater than ₹0.');
+  }
+  const cleanCategory = params.vendorCategory ? clampStr(params.vendorCategory, 80) : '';
+  const cleanComments =
+    cleanCategory === 'Other' && params.vendorCategoryComments
+      ? clampStr(params.vendorCategoryComments, 240)
+      : '';
+  if (cleanCategory === 'Other' && cleanComments.length < 2) {
+    throw new Error('Enter category details in the comments field when "Other" is selected.');
+  }
+
+  const path = `users/${uid}/ledger/${params.entry.id}`;
+  try {
+    const cleanDate = normalizeDateIso(params.date);
+    const cycleIso = cleanDate.slice(0, 7);
+    const cleanAmount = clampNum(params.amount, 1, 100000000);
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid, 'ledger', params.entry.id), {
+      unitId: params.unit.id,
+      propertyId: params.unit.propertyId,
+      tenantName: cleanPayee,
+      entryType: params.entryType,
+      vendorCategory: cleanCategory,
+      vendorCategoryComments: cleanComments,
+      date: cleanDate,
+      billingCycle: formatBillingCycleLabel(cycleIso),
+      billingCycleIso: cycleIso,
+      utilityAmount: cleanAmount,
+      totalAmount: cleanAmount,
+      mode: params.mode,
+      referenceId: cleanPayee.slice(0, 32),
+      notes: clampStr(params.notes, 500),
+      updatedAt: serverTimestamp(),
+    });
+
+    queueActivity(
+      batch,
+      uid,
+      'expense.updated',
+      'expense',
+      params.entry.id,
+      `Updated ${cleanCategory ? `${cleanCategory} · ` : ''}${params.entryType} to ₹${cleanAmount.toLocaleString('en-IN')} (${params.unit.unitCode})`,
+      params.unit.propertyId
+    );
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudExpense(
+  uid: string,
+  entry: LedgerEntry
+): Promise<void> {
+  if (
+    entry.entryKind !== 'expense' &&
+    entry.entryType !== 'Maintenance Expense' &&
+    entry.entryType !== 'Utility Bill'
+  ) {
+    throw new Error('Only expense entries can be deleted directly. Use Reversal for rent payments.');
+  }
+  const path = `users/${uid}/ledger/${entry.id}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'users', uid, 'ledger', entry.id));
+    queueActivity(
+      batch,
+      uid,
+      'expense.deleted',
+      'expense',
+      entry.id,
+      `Deleted ${entry.entryType} ₹${Math.abs(entry.totalAmount).toLocaleString('en-IN')} (${entry.tenantName})`,
+      entry.propertyId
+    );
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -2526,32 +2733,32 @@ async function commitInChunks(
 
 export async function resetCloudApplicationData(
   uid: string,
-  current: CloudPortfolioState
+  _current?: CloudPortfolioState
 ): Promise<void> {
+  const subcollections = [
+    'properties',
+    'units',
+    'tenants',
+    'obligations',
+    'ledger',
+    'reminders',
+    'activity',
+    'photos',
+    'attachments',
+  ] as const;
+
   const ops: Array<(batch: WriteBatch) => void> = [];
-  for (const p of current.properties) {
-    ops.push((b) => b.delete(doc(db, 'users', uid, 'properties', p.id)));
-  }
-  for (const u of current.units) {
-    ops.push((b) => b.delete(doc(db, 'users', uid, 'units', u.id)));
-  }
-  for (const t of [...current.tenants, ...current.exTenants]) {
-    ops.push((b) => b.delete(doc(db, 'users', uid, 'tenants', t.id)));
-  }
-  for (const o of current.obligations) {
-    ops.push((b) => b.delete(doc(db, 'users', uid, 'obligations', o.id)));
-  }
-  for (const l of current.ledger) {
-    ops.push((b) => b.delete(doc(db, 'users', uid, 'ledger', l.id)));
-  }
-  for (const r of current.reminderLogs) {
-    ops.push((b) => b.delete(doc(db, 'users', uid, 'reminders', r.id)));
-  }
-  for (const a of current.activityEvents) {
-    ops.push((b) => b.delete(doc(db, 'users', uid, 'activity', a.id)));
-  }
-  for (const ph of current.photos) {
-    ops.push((b) => b.delete(doc(db, 'users', uid, 'photos', ph.id)));
+  for (const sub of subcollections) {
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'users', uid, sub), where('ownerId', '==', uid))
+      );
+      for (const docSnap of snap.docs) {
+        ops.push((b) => b.delete(doc(db, 'users', uid, sub, docSnap.id)));
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, `users/${uid}/${sub}`);
+    }
   }
   await commitInChunks(ops, OperationType.DELETE, `users/${uid}`);
   await clearCloudAttachmentsLocally(uid);
@@ -2750,6 +2957,7 @@ export async function importBackupToCloud(
     const workspacePatch: Record<string, unknown> = {
       name: clampStr(vault.profile?.name, 140) || current.profile.name || 'My Rental Portfolio',
       upiId: clampStr(vault.profile?.upiId, 120),
+      pan: clampStr((vault.profile?.pan ?? '').toUpperCase(), 24),
       lastBackupAtIso: new Date().toISOString(),
       updatedAt: serverTimestamp(),
     };
@@ -2777,6 +2985,8 @@ export async function importBackupToCloud(
       p.propertyType === 'Commercial' || p.propertyType === 'Mixed-Use'
         ? p.propertyType
         : 'Residential';
+    const rawImageUrl = clampStr(p.imageUrl, 500);
+    const safeImageUrl = /^https:\/\//i.test(rawImageUrl) ? rawImageUrl : '';
     propOps.push((b) =>
       b.set(doc(db, 'users', uid, 'properties', cleanId), {
         id: cleanId,
@@ -2785,7 +2995,7 @@ export async function importBackupToCloud(
         locality: clampStr(p.locality, 120),
         city: clampStr(p.city, 80) || 'Bengaluru',
         address: clampStr(p.address, 320),
-        imageUrl: clampStr(p.imageUrl, 500),
+        imageUrl: safeImageUrl,
         propertyType: propType,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -2941,6 +3151,7 @@ export async function importBackupToCloud(
           ownerId: uid,
           unitId: mappedUnitId,
           propertyId: mappedPropId,
+          tenantId: l.tenantId ? tenantIdMap.get(l.tenantId) ?? sanitizeId(l.tenantId, 'tenant') : undefined,
           tenantName: clampStr(l.tenantName, 140) || 'Tenant',
           billingCycle: clampStr(l.billingCycle, 40) || formatBillingCycleLabel(normalizeCycleIso(l.billingCycleIso)),
           billingCycleIso: l.billingCycleIso ? clampStr(l.billingCycleIso, 16) : undefined,

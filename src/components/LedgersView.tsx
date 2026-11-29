@@ -7,6 +7,7 @@ import {
   Download,
   FileText,
   Paperclip,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -34,13 +35,17 @@ interface LedgersViewProps {
   units: Unit[];
   properties: Property[];
   obligations?: RentObligation[];
+  tenants?: Array<{ id: string; name: string }>;
   selectedMonth?: string;
   onSelectMonth?: (monthIso: string) => void;
+  statusFilter?: LedgerFilter;
+  onStatusFilterChange?: (next: LedgerFilter) => void;
   isRefreshing: boolean;
   ledgerError: string | null;
   onRefreshLedger: () => void;
   onClearError: () => void;
   onAddExpense: () => void;
+  onEditExpense?: (entry: LedgerEntry) => void;
   onRecordForUnit: (unit: Unit) => void;
   onViewReceipt: (entry: LedgerEntry) => void;
   onOpenPrivateReceiptDoc?: (entry: LedgerEntry) => void;
@@ -51,35 +56,44 @@ interface LedgersViewProps {
   onOpenMonthlyReport?: (monthIso?: string) => void;
 }
 
-type LedgerFilter = 'all' | 'paid' | 'due_soon' | 'overdue';
+export type LedgerFilter = 'all' | 'paid' | 'due_soon' | 'overdue';
 
 export const LedgersView: React.FC<LedgersViewProps> = ({
   ledger,
   units,
   properties,
   obligations = [],
+  tenants = [],
   selectedMonth,
   onSelectMonth,
+  statusFilter: controlledStatusFilter,
+  onStatusFilterChange,
   isRefreshing,
   ledgerError,
   onRefreshLedger,
   onClearError,
   onAddExpense,
+  onEditExpense,
   onRecordForUnit,
   onViewReceipt,
   onOpenPrivateReceiptDoc,
   onReversePayment,
   onExportSuccess,
   privacyMode = false,
-  isPro = true,
   onOpenMonthlyReport,
 }) => {
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<LedgerFilter>('all');
+  const [internalStatusFilter, setInternalStatusFilter] = useState<LedgerFilter>('all');
   const [internalMonth, setInternalMonth] = useState<string>('all');
   const [reversingId, setReversingId] = useState<string | null>(null);
   const [reverseReason, setReverseReason] = useState('');
   const [isReversing, setIsReversing] = useState(false);
+
+  const statusFilter = controlledStatusFilter ?? internalStatusFilter;
+  const setStatusFilter = (next: LedgerFilter) => {
+    if (onStatusFilterChange) onStatusFilterChange(next);
+    else setInternalStatusFilter(next);
+  };
 
   const monthFilter = selectedMonth ?? internalMonth;
   const setMonthFilter = (next: string) => {
@@ -97,10 +111,43 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
 
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
   const propertyMap = useMemo(() => new Map(properties.map((p) => [p.id, p])), [properties]);
+  const tenantMap = useMemo(() => new Map(tenants.map((t) => [t.id, t])), [tenants]);
   const obligationMap = useMemo(
     () => new Map(obligations.map((o) => [o.id, o])),
     [obligations]
   );
+
+  const monthScopedObligations = useMemo(() => {
+    const openObs = obligations.filter((o) => o.balance > 0);
+    if (monthFilter === 'all') return openObs;
+    return openObs.filter((o) => o.billingCycle === monthFilter);
+  }, [obligations, monthFilter]);
+
+  const filteredOpenObligations = useMemo(() => {
+    if (statusFilter === 'paid') return [];
+    const q = search.trim().toLowerCase();
+    return monthScopedObligations
+      .filter((ob) => {
+        if (statusFilter === 'overdue' && ob.uiStatus !== 'overdue') return false;
+        if (statusFilter === 'due_soon' && ob.uiStatus !== 'due_soon') return false;
+        if (!q) return true;
+        const unit = unitMap.get(ob.unitId);
+        const prop = propertyMap.get(ob.propertyId);
+        const tenant = tenantMap.get(ob.tenantId);
+        return (
+          (tenant?.name.toLowerCase().includes(q) ?? false) ||
+          (unit?.unitCode.toLowerCase().includes(q) ?? false) ||
+          (unit?.title.toLowerCase().includes(q) ?? false) ||
+          (prop?.name.toLowerCase().includes(q) ?? false) ||
+          (prop?.city.toLowerCase().includes(q) ?? false)
+        );
+      })
+      .sort((a, b) => {
+        if (a.uiStatus === 'overdue' && b.uiStatus !== 'overdue') return -1;
+        if (b.uiStatus === 'overdue' && a.uiStatus !== 'overdue') return 1;
+        return a.dueDate.localeCompare(b.dueDate);
+      });
+  }, [monthScopedObligations, statusFilter, search, unitMap, propertyMap, tenantMap]);
 
   const monthScopedLedger = useMemo(() => {
     if (monthFilter === 'all') return ledger;
@@ -150,20 +197,12 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
           l.totalAmount > 0
       )
       .reduce((s, l) => s + l.totalAmount, 0);
-    const pendingInflow = monthScopedLedger
-      .filter(
-        (l) =>
-          (l.status === 'overdue' || l.status === 'due_soon') &&
-          l.entryKind !== 'reversal' &&
-          l.receiptStatus !== 'reversed' &&
-          l.totalAmount > 0
-      )
-      .reduce((s, l) => s + l.totalAmount, 0);
+    const pendingInflow = monthScopedObligations.reduce((s, o) => s + o.balance, 0);
     const expensesOutflow = monthScopedLedger
       .filter((l) => l.entryType === 'Maintenance Expense' || l.entryType === 'Utility Bill')
       .reduce((s, l) => s + l.totalAmount, 0);
     return { settledInflow, pendingInflow, expensesOutflow };
-  }, [monthScopedLedger]);
+  }, [monthScopedLedger, monthScopedObligations]);
 
   const handleStepMonth = (dir: -1 | 1) => {
     if (monthFilter === 'all') {
@@ -384,7 +423,7 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
               className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 text-[12px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors whitespace-nowrap"
             >
               <FileText className="h-3.5 w-3.5 shrink-0" />
-              <span>{isPro ? 'Monthly Report' : 'Monthly Report'}</span>
+              <span>Monthly Report</span>
             </button>
           )}
         </div>
@@ -417,7 +456,7 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
         </div>
       </div>
 
-      {/* Body: Error -> Loading -> Empty -> List */}
+      {/* Body: Error -> Loading -> Empty -> Open Dues + Ledger List */}
       {ledgerError ? (
         <ErrorState
           title="Unable to refresh payment ledger"
@@ -427,7 +466,7 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
         />
       ) : isRefreshing ? (
         <LedgerSkeletonRows count={5} />
-      ) : ledger.length === 0 ? (
+      ) : ledger.length === 0 && filteredOpenObligations.length === 0 ? (
         <EmptyState
           headline="No Payments or Bills Recorded"
           description="Record a rent collection or log a utility or maintenance bill to start your ledger."
@@ -435,7 +474,7 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
           onAction={onAddExpense}
           icon={<FileText className="h-6 w-6 text-[#1D4ED8]" />}
         />
-      ) : filteredLedger.length === 0 ? (
+      ) : filteredLedger.length === 0 && filteredOpenObligations.length === 0 ? (
         <EmptyState
           headline={
             monthFilter !== 'all' && statusFilter === 'all' && !search
@@ -460,22 +499,79 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
           icon={monthFilter !== 'all' ? <Calendar className="h-6 w-6 text-[#1D4ED8]" /> : <CheckCircle2 className="h-6 w-6" />}
         />
       ) : (
+        <div className="space-y-4">
+          {filteredOpenObligations.length > 0 && (
+            <section className="rounded-[16px] border border-[#E2E8F0] bg-white elevation-tier-1 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 border-b border-[#EDF2F7] bg-[#F8F9FB] px-4 py-2.5">
+                <span className="text-[12px] font-bold uppercase tracking-wider text-[#475569]">
+                  Open Rent Dues ({filteredOpenObligations.length})
+                </span>
+                <span className="text-[12px] font-bold text-[#0F172A] tabular-nums">
+                  {formatDisplayINR(
+                    filteredOpenObligations.reduce((s, o) => s + o.balance, 0),
+                    privacyMode
+                  )}
+                </span>
+              </div>
+              <div className="divide-y divide-[#EDF2F7]">
+                {filteredOpenObligations.map((ob) => {
+                  const unit = unitMap.get(ob.unitId);
+                  const tenant = tenantMap.get(ob.tenantId);
+                  return (
+                    <div key={ob.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[14px] font-semibold text-[#0F172A] truncate">
+                            {tenant?.name ?? unit?.title ?? 'Tenant'}
+                          </span>
+                          <StatusBadge status={ob.uiStatus} />
+                        </div>
+                        <div className="mt-0.5 text-[12px] text-[#475569] tabular-nums">
+                          {unit?.unitCode ?? 'Unit'} · {formatBillingCycleLabel(ob.billingCycle)} · Due{' '}
+                          {formatIndianDate(ob.dueDate)}
+                        </div>
+                        {ob.amountReceived > 0 && (
+                          <div className="mt-0.5 text-[11px] font-medium text-[#1D4ED8] tabular-nums">
+                            Paid {formatDisplayINR(ob.amountReceived, privacyMode)} of{' '}
+                            {formatDisplayINR(ob.amountDue, privacyMode)}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <div className="text-right">
+                          <div className="text-[15px] font-bold text-[#0F172A] tabular-nums">
+                            {formatDisplayINR(ob.balance, privacyMode)}
+                          </div>
+                          <div className="text-[10.5px] text-[#64748B]">Balance</div>
+                        </div>
+                        {unit && (
+                          <button
+                            type="button"
+                            onClick={() => onRecordForUnit(unit)}
+                            className="inline-flex h-10 items-center rounded-[8px] bg-[#1D4ED8] px-3 text-[12px] font-semibold text-white hover:bg-[#1E40AF] transition-colors whitespace-nowrap"
+                          >
+                            Collect
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {filteredLedger.length > 0 && (
         <div className="divide-y divide-[#EDF2F7] rounded-[16px] border border-[#E2E8F0] bg-white elevation-tier-1 overflow-hidden">
           {filteredLedger.map((entry) => {
             const unit = unitMap.get(entry.unitId);
             const obl = entry.obligationId ? obligationMap.get(entry.obligationId) : undefined;
             const isExpense =
-              entry.entryType === 'Maintenance Expense' || entry.entryType === 'Utility Bill';
+              entry.entryKind === 'expense' ||
+              entry.entryType === 'Maintenance Expense' ||
+              entry.entryType === 'Utility Bill';
             const isReversalEntry = entry.entryKind === 'reversal' || entry.totalAmount < 0;
             const isReversedOriginal = entry.receiptStatus === 'reversed';
-            const isManualUnverified =
-              entry.status === 'paid' &&
-              !isExpense &&
-              !isReversalEntry &&
-              !isReversedOriginal &&
-              (entry.verificationStatus === 'manual_unverified' ||
-                entry.mode === 'UPI' ||
-                entry.mode === 'Bank Transfer');
             const canReverse =
               Boolean(onReversePayment) &&
               entry.status === 'paid' &&
@@ -510,14 +606,9 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
                           overdueDays={unit?.overdueDays}
                         />
                       )}
-                      {isManualUnverified && (
-                        <span className="inline-flex items-center rounded-[6px] border border-[#E2E8F0] bg-[#F8F9FB] px-1.5 py-0.5 text-[10px] font-semibold text-[#475569]">
-                          User-Recorded · Unverified
-                        </span>
-                      )}
                     </div>
                     <div className="mt-1 text-[12px] text-[#475569] tabular-nums">
-                      {unit?.unitCode ?? 'Estate'} · {formatIndianDate(entry.date)} · {entry.mode}
+                      {unit?.unitCode ?? 'Property'} · {formatIndianDate(entry.date)} · {entry.mode}
                     </div>
                     {isExpense && entry.vendorCategory && (
                       <div className="mt-0.5 text-[11px] font-semibold text-[#1D4ED8] truncate">
@@ -579,6 +670,17 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
                         </button>
                       ) : (
                         <>
+                          {isExpense && onEditExpense && (
+                            <button
+                              type="button"
+                              onClick={() => onEditExpense(entry)}
+                              aria-label={`Edit expense ${entry.tenantName}`}
+                              className="inline-flex h-10 items-center gap-1 rounded-[8px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] font-semibold text-[#475569] hover:bg-[#F8F9FB] hover:text-[#1D4ED8] transition-colors"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>Edit</span>
+                            </button>
+                          )}
                           {canReverse && (
                             <button
                               type="button"
@@ -597,7 +699,7 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
                             className="inline-flex h-10 items-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] transition-colors"
                           >
                             <FileText className="h-3.5 w-3.5 text-[#475569]" />
-                            <span>Receipt</span>
+                            <span>{isExpense ? 'Voucher' : 'Receipt'}</span>
                           </button>
                         </>
                       )}
@@ -652,6 +754,8 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
               </div>
             );
           })}
+        </div>
+          )}
         </div>
       )}
     </div>

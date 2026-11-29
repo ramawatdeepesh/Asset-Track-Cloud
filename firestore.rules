@@ -7,7 +7,7 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------
-    // Reusable Hardened Global Helpers
+    // Reusable Hardened Global Helpers (Option B: Multi-Tenant Landlords)
     // ------------------------------------------------------------------
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
@@ -31,6 +31,13 @@ service cloud.firestore {
 
     function isVerifiedOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function canDeleteOwnedDoc(userId, docId) {
+      return isVerifiedOwner(userId)
+        && isValidId(docId)
+        && (resource == null || existing().ownerId == request.auth.uid)
+        && hasWorkspaceAfter(userId);
     }
 
     function hasWorkspaceAfter(userId) {
@@ -70,6 +77,28 @@ service cloud.firestore {
         && (!('isPrimary' in item) || item.isPrimary is bool);
     }
 
+    // Pillar 5: Total Array Guarding — validate every bounded slot explicitly
+    function isValidContactNumberList(items) {
+      return items is list
+        && items.size() <= 5
+        && (items.size() < 1 || isValidContactNumber(items[0]))
+        && (items.size() < 2 || isValidContactNumber(items[1]))
+        && (items.size() < 3 || isValidContactNumber(items[2]))
+        && (items.size() < 4 || isValidContactNumber(items[3]))
+        && (items.size() < 5 || isValidContactNumber(items[4]));
+    }
+
+    function isValidPhotoIdList(ids) {
+      return ids is list
+        && ids.size() <= 6
+        && (ids.size() < 1 || isValidId(ids[0]))
+        && (ids.size() < 2 || isValidId(ids[1]))
+        && (ids.size() < 3 || isValidId(ids[2]))
+        && (ids.size() < 4 || isValidId(ids[3]))
+        && (ids.size() < 5 || isValidId(ids[4]))
+        && (ids.size() < 6 || isValidId(ids[5]));
+    }
+
     function isValidSettlement(s) {
       return s is map
         && s.keys().hasAll([
@@ -105,12 +134,13 @@ service cloud.firestore {
     function isValidUserWorkspace(data, userId) {
       return data.keys().hasAll(['ownerId', 'name', 'upiId', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'ownerId', 'name', 'upiId', 'email', 'lastBackupAtIso',
+          'ownerId', 'name', 'upiId', 'pan', 'email', 'lastBackupAtIso',
           'notificationPreferences', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
         && data.upiId is string && data.upiId.size() <= 120
+        && isOptionalString(data, 'pan', 24)
         && data.email is string && data.email.size() <= 160
         && isOptionalString(data, 'lastBackupAtIso', 64)
         && (!('notificationPreferences' in data) || isValidNotificationPrefs(data.notificationPreferences))
@@ -134,6 +164,7 @@ service cloud.firestore {
         && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
         && data.address is string && data.address.size() <= 320
         && data.imageUrl is string && data.imageUrl.size() <= 500
+        && (data.imageUrl == '' || data.imageUrl.matches('^https://.*'))
         && isOptionalNullableId(data, 'photoId')
         && data.propertyType in ['Residential', 'Commercial', 'Mixed-Use']
         && data.createdAt is timestamp
@@ -173,14 +204,7 @@ service cloud.firestore {
         && isOptionalNumber(data, 'vacantDays', 0, 100000)
         && isOptionalNumber(data, 'dueInDays', 0, 100000)
         && isOptionalNumber(data, 'overdueDays', 0, 100000)
-        && (
-          !('photoIds' in data)
-          || (
-            data.photoIds is list
-            && data.photoIds.size() <= 6
-            && (data.photoIds.size() == 0 || isValidId(data.photoIds[0]))
-          )
-        )
+        && (!('photoIds' in data) || isValidPhotoIdList(data.photoIds))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -203,18 +227,11 @@ service cloud.firestore {
         && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
         && data.phone is string && data.phone.size() <= 24
-        && (
-          !('contactNumbers' in data)
-          || (
-            data.contactNumbers is list
-            && data.contactNumbers.size() <= 5
-            && (data.contactNumbers.size() == 0 || isValidContactNumber(data.contactNumbers[0]))
-          )
-        )
+        && (!('contactNumbers' in data) || isValidContactNumberList(data.contactNumbers))
         && data.email is string && data.email.size() <= 160
         && data.panNumber is string && data.panNumber.size() <= 24
         && data.occupation is string && data.occupation.size() <= 120
-        && data.unitId is string && data.unitId.size() <= 128
+        && (data.unitId == '' || isValidId(data.unitId))
         && data.leaseStart is string && data.leaseStart.size() <= 32
         && data.leaseEnd is string && data.leaseEnd.size() <= 32
         && data.escalationPercent is number && data.escalationPercent >= 0 && data.escalationPercent <= 100
@@ -273,7 +290,7 @@ service cloud.firestore {
         'status', 'createdAt', 'updatedAt'
       ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'unitId', 'propertyId', 'tenantName',
+          'id', 'ownerId', 'unitId', 'propertyId', 'tenantId', 'tenantName',
           'billingCycle', 'billingCycleIso', 'date', 'entryType',
           'vendorCategory', 'vendorCategoryComments',
           'rentAmount', 'utilityAmount', 'totalAmount',
@@ -287,6 +304,7 @@ service cloud.firestore {
         && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId
         && isValidId(data.unitId)
         && isValidId(data.propertyId)
+        && isOptionalString(data, 'tenantId', 128)
         && data.tenantName is string && data.tenantName.size() >= 1 && data.tenantName.size() <= 140
         && data.billingCycle is string && data.billingCycle.size() >= 1 && data.billingCycle.size() <= 40
         && isOptionalString(data, 'billingCycleIso', 16)
@@ -302,6 +320,32 @@ service cloud.firestore {
         && data.status in ['paid', 'due_soon', 'overdue', 'vacant']
         && isOptionalString(data, 'notes', 500)
         && (!('entryKind' in data) || data.entryKind in ['payment', 'expense', 'reversal', 'adjustment'])
+        && (
+          !('entryKind' in data)
+          || (
+            data.entryKind == 'payment'
+            && data.totalAmount > 0
+            && data.rentAmount >= 0
+            && data.utilityAmount >= 0
+          )
+          || (
+            data.entryKind == 'expense'
+            && data.totalAmount > 0
+            && data.rentAmount == 0
+            && data.utilityAmount >= 0
+            && data.entryType in ['Maintenance Expense', 'Utility Bill']
+          )
+          || (
+            data.entryKind == 'reversal'
+            && data.totalAmount < 0
+            && data.rentAmount <= 0
+            && data.utilityAmount <= 0
+            && ('reversesId' in data)
+            && data.reversesId is string
+            && data.reversesId.size() >= 1
+          )
+          || data.entryKind == 'adjustment'
+        )
         && (!('receiptStatus' in data) || data.receiptStatus in ['posted', 'reversed'])
         && (!('verificationStatus' in data) || data.verificationStatus in ['manual_unverified', 'verified_integration'])
         && isOptionalString(data, 'submissionId', 128)
@@ -371,6 +415,7 @@ service cloud.firestore {
         && data.targetType in ['property', 'unit']
         && isValidId(data.targetId)
         && isValidId(data.propertyId)
+        && (data.targetType == 'unit' || data.targetId == data.propertyId)
         && data.caption is string && data.caption.size() <= 80
         && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
         && data.mimeType in ['image/jpeg', 'image/webp', 'image/png']
@@ -382,8 +427,27 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAttachment(data, userId, docId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'fileName', 'mimeType', 'dataUrl', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'fileName', 'mimeType', 'dataUrl', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == docId
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.mimeType in ['image/jpeg', 'image/webp', 'image/png', 'application/pdf']
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 24
+        && data.dataUrl.size() <= 450000
+        && data.dataUrl.matches('^data:(image/(jpeg|webp|png)|application/pdf);base64,.*')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ------------------------------------------------------------------
-    // Collection Match Blocks (Strict PII Isolation & Eight Pillars)
+    // Collection Match Blocks (Strict Multi-Tenant PII Isolation)
     // ------------------------------------------------------------------
     match /users/{userId} {
       allow get: if isVerifiedOwner(userId) && isValidId(userId);
@@ -400,14 +464,14 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Update Landlord Profile
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'upiId', 'email', 'updatedAt'])
+          // Action: Update Landlord Profile (including optional HRA PAN)
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'upiId', 'pan', 'email', 'updatedAt'])
           // Action: Update Notification Preferences
           || incoming().diff(existing()).affectedKeys().hasOnly(['notificationPreferences', 'updatedAt'])
           // Action: Record Backup Timestamp
           || incoming().diff(existing()).affectedKeys().hasOnly(['lastBackupAtIso', 'updatedAt'])
           // Action: Restore Backup Profile + Preferences
-          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'upiId', 'lastBackupAtIso', 'notificationPreferences', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'upiId', 'pan', 'lastBackupAtIso', 'notificationPreferences', 'updatedAt'])
         );
       allow delete: if false;
 
@@ -434,7 +498,7 @@ service cloud.firestore {
             // Action: Quick Update Property Cover Photo
             || incoming().diff(existing()).affectedKeys().hasOnly(['photoId', 'updatedAt'])
           );
-        allow delete: if isVerifiedOwner(userId) && isValidId(propertyId) && hasWorkspaceAfter(userId);
+        allow delete: if canDeleteOwnedDoc(userId, propertyId);
       }
 
       match /units/{unitId} {
@@ -463,12 +527,12 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['photoIds', 'updatedAt'])
             // Action: Onboard / Renew Tenant Lease
             || incoming().diff(existing()).affectedKeys().hasOnly(['tenantId', 'activeLeaseId', 'monthlyRent', 'securityDeposit', 'status', 'vacantDays', 'dueInDays', 'overdueDays', 'updatedAt'])
-            // Action: Payment / Utility Reconciliation
+            // Action: Payment / Reversal / Utility Reconciliation
             || incoming().diff(existing()).affectedKeys().hasOnly(['utilityPending', 'lastPaidDate', 'status', 'dueInDays', 'overdueDays', 'updatedAt'])
             // Action: Move Out / Vacate Unit
             || incoming().diff(existing()).affectedKeys().hasOnly(['tenantId', 'activeLeaseId', 'status', 'securityDeposit', 'utilityPending', 'vacantDays', 'dueInDays', 'overdueDays', 'updatedAt'])
           );
-        allow delete: if isVerifiedOwner(userId) && isValidId(unitId) && hasWorkspaceAfter(userId);
+        allow delete: if canDeleteOwnedDoc(userId, unitId);
       }
 
       match /tenants/{tenantId} {
@@ -508,7 +572,7 @@ service cloud.firestore {
               ])
             )
           );
-        allow delete: if isVerifiedOwner(userId) && isValidId(tenantId) && hasWorkspaceAfter(userId);
+        allow delete: if canDeleteOwnedDoc(userId, tenantId);
       }
 
       match /obligations/{obligationId} {
@@ -527,6 +591,7 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().propertyId == existing().propertyId
           && incoming().unitId == existing().unitId
+          && incoming().billingCycle == existing().billingCycle
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && hasWorkspaceAfter(userId)
@@ -538,7 +603,7 @@ service cloud.firestore {
               'paymentCount', 'isProrated', 'updatedAt'
             ])
           );
-        allow delete: if isVerifiedOwner(userId) && isValidId(obligationId) && hasWorkspaceAfter(userId);
+        allow delete: if canDeleteOwnedDoc(userId, obligationId);
       }
 
       match /ledger/{entryId} {
@@ -550,8 +615,10 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasWorkspaceAfter(userId);
-        // Terminal State Locking: Once reversed, a ledger entry is permanently frozen.
-        // Only a posted payment can transition receiptStatus -> 'reversed'.
+        // Terminal State Locking:
+        // 1) A posted payment can ONLY transition receiptStatus -> 'reversed'.
+        // 2) An expense can be edited via strict allowlist (cannot convert to payment/reversal).
+        // 3) Reversals and already-reversed payments are permanently frozen.
         allow update: if isVerifiedOwner(userId)
           && isValidId(entryId)
           && isValidLedgerEntry(incoming(), userId, entryId)
@@ -559,15 +626,34 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && existing().entryKind == 'payment'
-          && existing().receiptStatus == 'posted'
-          && incoming().receiptStatus == 'reversed'
           && hasWorkspaceAfter(userId)
           && (
-            // Action: Mark Payment Reversed
-            incoming().diff(existing()).affectedKeys().hasOnly(['receiptStatus', 'updatedAt'])
+            // Action: Mark Payment Reversed (Terminal)
+            (
+              existing().entryKind == 'payment'
+              && existing().receiptStatus == 'posted'
+              && incoming().receiptStatus == 'reversed'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['receiptStatus', 'updatedAt'])
+            )
+            // Action: Edit Logged Expense
+            || (
+              existing().entryKind == 'expense'
+              && incoming().entryKind == 'expense'
+              && incoming().entryType in ['Maintenance Expense', 'Utility Bill']
+              && incoming().rentAmount == 0
+              && incoming().totalAmount > 0
+              && incoming().utilityAmount >= 0
+              && existsAfter(/databases/$(database)/documents/users/$(userId)/properties/$(incoming().propertyId))
+              && existsAfter(/databases/$(database)/documents/users/$(userId)/units/$(incoming().unitId))
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'unitId', 'propertyId', 'tenantName', 'entryType',
+                'vendorCategory', 'vendorCategoryComments',
+                'date', 'billingCycle', 'billingCycleIso',
+                'utilityAmount', 'totalAmount', 'mode', 'referenceId', 'notes', 'updatedAt'
+              ])
+            )
           );
-        allow delete: if isVerifiedOwner(userId) && isValidId(entryId) && hasWorkspaceAfter(userId);
+        allow delete: if canDeleteOwnedDoc(userId, entryId);
       }
 
       match /reminders/{reminderId} {
@@ -580,7 +666,7 @@ service cloud.firestore {
           && hasWorkspaceAfter(userId);
         // Append-only audit log
         allow update: if false;
-        allow delete: if isVerifiedOwner(userId) && isValidId(reminderId) && hasWorkspaceAfter(userId);
+        allow delete: if canDeleteOwnedDoc(userId, reminderId);
       }
 
       match /activity/{eventId} {
@@ -593,7 +679,7 @@ service cloud.firestore {
           && hasWorkspaceAfter(userId);
         // Append-only audit log
         allow update: if false;
-        allow delete: if isVerifiedOwner(userId) && isValidId(eventId) && hasWorkspaceAfter(userId);
+        allow delete: if canDeleteOwnedDoc(userId, eventId);
       }
 
       match /photos/{photoId} {
@@ -624,7 +710,20 @@ service cloud.firestore {
             // Action: Update Photo Caption
             incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'updatedAt'])
           );
-        allow delete: if isVerifiedOwner(userId) && isValidId(photoId) && hasWorkspaceAfter(userId);
+        allow delete: if canDeleteOwnedDoc(userId, photoId);
+      }
+
+      match /attachments/{docId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(docId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(docId)
+          && isValidAttachment(incoming(), userId, docId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasWorkspaceAfter(userId);
+        allow update: if false;
+        allow delete: if canDeleteOwnedDoc(userId, docId);
       }
     }
   }

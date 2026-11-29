@@ -120,7 +120,11 @@ export function buildRentReceiptPdfDoc({
   });
 
   const isReversalEntry = entry.entryKind === 'reversal';
-  const isVoidedReceipt = !isReversalEntry && entry.receiptStatus === 'reversed';
+  const isExpenseEntry =
+    entry.entryKind === 'expense' ||
+    entry.entryType === 'Maintenance Expense' ||
+    entry.entryType === 'Utility Bill';
+  const isVoidedReceipt = !isReversalEntry && !isExpenseEntry && entry.receiptStatus === 'reversed';
   const isVoidOrReversal = isReversalEntry || isVoidedReceipt;
 
   const pageWidth = doc.internal.pageSize.getWidth(); // 210mm
@@ -128,9 +132,11 @@ export function buildRentReceiptPdfDoc({
   const contentWidth = pageWidth - margin * 2;
   let y = 18;
 
-  // Top Accent Bar (Red for voided/reversal, Royal Indigo for valid receipt)
+  // Top Accent Bar (Red for voided/reversal, Slate for Expense Voucher, Royal Indigo for HRA receipt)
   if (isVoidOrReversal) {
     doc.setFillColor(185, 28, 28); // #B91C1C
+  } else if (isExpenseEntry) {
+    doc.setFillColor(51, 65, 85); // #334155
   } else {
     doc.setFillColor(29, 78, 216); // #1D4ED8
   }
@@ -152,6 +158,9 @@ export function buildRentReceiptPdfDoc({
       y,
       { align: 'right' }
     );
+  } else if (isExpenseEntry) {
+    doc.setTextColor(51, 65, 85);
+    doc.text('EXPENSE VOUCHER', pageWidth - margin, y, { align: 'right' });
   } else {
     doc.setTextColor(29, 78, 216); // #1D4ED8
     doc.text('RENT RECEIPT & INVOICE', pageWidth - margin, y, { align: 'right' });
@@ -161,11 +170,15 @@ export function buildRentReceiptPdfDoc({
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(71, 85, 105); // #475569
-  doc.text('Institutional Rental & Estate Portfolio Ledger', margin, y);
+  doc.text('Property & Rental Portfolio Ledger', margin, y);
   if (isVoidOrReversal) {
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(185, 28, 28);
     doc.text('VOIDED / NOT VALID FOR SECTION 10(13A) HRA CLAIMS', pageWidth - margin, y, {
+      align: 'right',
+    });
+  } else if (isExpenseEntry) {
+    doc.text('Property Maintenance & Utility Expense Record (Non-HRA)', pageWidth - margin, y, {
       align: 'right',
     });
   } else {
@@ -228,26 +241,32 @@ export function buildRentReceiptPdfDoc({
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(100, 116, 139);
-  doc.text('ISSUED BY (LANDLORD)', margin, y);
+  doc.text(isExpenseEntry ? 'PAID BY (LANDLORD)' : 'ISSUED BY (LANDLORD)', margin, y);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(15, 23, 42);
   doc.text(landlordProfile.name, margin, y + 6);
 
+  let leftY = y + 12;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(71, 85, 105);
+  if (landlordProfile.pan && landlordProfile.pan.trim() && !isExpenseEntry) {
+    doc.text(`Landlord PAN: ${landlordProfile.pan.trim().toUpperCase()}`, margin, leftY);
+    leftY += 5.5;
+  }
   if (landlordProfile.upiId) {
-    doc.text(`UPI VPA: ${landlordProfile.upiId}`, margin, y + 12);
+    doc.text(`UPI VPA: ${landlordProfile.upiId}`, margin, leftY);
+    leftY += 5.5;
   }
 
-  // Right: Tenant
+  // Right: Tenant or Vendor/Payee
   const rightX = margin + halfW + 8;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(100, 116, 139);
-  doc.text('RECEIVED FROM (TENANT)', rightX, y);
+  doc.text(isExpenseEntry ? 'PAID TO (VENDOR / PAYEE)' : 'RECEIVED FROM (TENANT)', rightX, y);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
@@ -259,17 +278,26 @@ export function buildRentReceiptPdfDoc({
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(71, 85, 105);
-  if (tenant?.panNumber && tenant.panNumber !== 'RESTRICTED') {
-    doc.text(`Tenant PAN: ${tenant.panNumber}`, rightX, rightY + 1);
+  if (isExpenseEntry) {
+    const catLabel =
+      entry.vendorCategory === 'Other' && entry.vendorCategoryComments
+        ? `Other (${entry.vendorCategoryComments})`
+        : entry.vendorCategory || entry.entryType;
+    doc.text(`Category: ${catLabel}`, rightX, rightY + 1);
     rightY += 5.5;
-  }
-  if (tenant?.phone) {
-    doc.text(`Mobile: +91 ${formatIndianPhone(tenant.phone)}`, rightX, rightY + 1);
-    rightY += 5.5;
+  } else {
+    if (tenant?.panNumber && tenant.panNumber !== 'RESTRICTED') {
+      doc.text(`Tenant PAN: ${tenant.panNumber}`, rightX, rightY + 1);
+      rightY += 5.5;
+    }
+    if (tenant?.phone) {
+      doc.text(`Mobile: +91 ${formatIndianPhone(tenant.phone)}`, rightX, rightY + 1);
+      rightY += 5.5;
+    }
   }
 
   // Premises Address Box
-  y = Math.max(y + 26, rightY + 6);
+  y = Math.max(leftY + 4, rightY + 6);
   doc.setFillColor(250, 248, 255); // #FAF8FF
   doc.setDrawColor(226, 232, 240);
   const addressText = `${unit?.title ?? 'Unit'}${
@@ -375,12 +403,16 @@ export function buildRentReceiptPdfDoc({
     ? `REVERSED AMOUNT (${entry.mode})`
     : isVoidedReceipt
       ? `VOIDED RECEIPT AMOUNT (${entry.mode})`
-      : `TOTAL AMOUNT SETTLED (${entry.mode})`;
+      : isExpenseEntry
+        ? `TOTAL EXPENSE PAID (${entry.mode})`
+        : `TOTAL AMOUNT SETTLED (${entry.mode})`;
   doc.text(totalLabel, margin + 4, y + 8.3);
 
   doc.setFontSize(12.5);
   if (isVoidOrReversal) {
     doc.setTextColor(185, 28, 28);
+  } else if (isExpenseEntry) {
+    doc.setTextColor(51, 65, 85);
   } else {
     doc.setTextColor(29, 78, 216);
   }
@@ -417,7 +449,7 @@ export function buildRentReceiptPdfDoc({
     y += 5 + noteLines.length * 4.5;
   }
 
-  // HRA Declaration / Void Notice & Signatory Footer
+  // HRA Declaration / Void Notice / Expense Voucher Notice & Signatory Footer
   y += 14;
   doc.setDrawColor(226, 232, 240);
   doc.line(margin, y, pageWidth - margin, y);
@@ -428,7 +460,9 @@ export function buildRentReceiptPdfDoc({
   doc.setTextColor(isVoidOrReversal ? 153 : 71, isVoidOrReversal ? 27 : 85, isVoidOrReversal ? 27 : 105);
   const declaration = isVoidOrReversal
     ? 'VOID / REVERSAL AUDIT NOTICE: This payment entry was reversed in the Asset Track ledger. This document is provided strictly for audit history and is NOT valid for Income Tax HRA exemption claims under Section 10(13A) of the Income Tax Act, 1961.'
-    : 'Declaration: This receipt confirms receipt of rent towards residential/commercial tenancy for the billing period noted above. Valid for Income Tax HRA exemption claims under Section 10(13A) of the Income Tax Act, 1961.';
+    : isExpenseEntry
+      ? 'Expense Record Notice: This voucher records an operating, maintenance, or utility outlay for the property listed above. Provided for landlord bookkeeping and accounting records only (not a tenant HRA rent receipt).'
+      : 'Declaration: This receipt confirms receipt of rent towards residential/commercial tenancy for the billing period noted above. Valid for Income Tax HRA exemption claims under Section 10(13A) of the Income Tax Act, 1961.';
   const declLines = doc.splitTextToSize(declaration, contentWidth - 58);
   doc.text(declLines, margin, y);
 
@@ -440,7 +474,7 @@ export function buildRentReceiptPdfDoc({
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(100, 116, 139);
-  doc.text('Authorized Landlord / Estate Manager', pageWidth - margin, y + 9, {
+  doc.text('Authorized Landlord / Property Manager', pageWidth - margin, y + 9, {
     align: 'right',
   });
 
@@ -448,7 +482,7 @@ export function buildRentReceiptPdfDoc({
   doc.setFontSize(8);
   doc.setTextColor(148, 163, 184);
   doc.text(
-    `Generated via Asset Track · Receipt ${entry.referenceId || entry.id} · ${formatIndianDate(entry.date)}`,
+    `Generated via Asset Track · ${isExpenseEntry ? 'Voucher' : 'Receipt'} ${entry.referenceId || entry.id} · ${formatIndianDate(entry.date)}`,
     pageWidth / 2,
     284,
     { align: 'center' }
@@ -458,18 +492,23 @@ export function buildRentReceiptPdfDoc({
 }
 
 /**
- * Generates and saves/shares a formatted A4 HRA Rent Receipt / Invoice PDF.
+ * Generates and saves/shares a formatted A4 HRA Rent Receipt / Expense Voucher PDF.
  */
 export async function generateRentReceiptPdf(payload: ReceiptPdfPayload): Promise<string> {
   const doc = buildRentReceiptPdfDoc(payload);
   const safeRef = (payload.entry.referenceId || payload.entry.id).replace(/[^a-zA-Z0-9-_]/g, '-');
+  const isExpense =
+    payload.entry.entryKind === 'expense' ||
+    payload.entry.entryType === 'Maintenance Expense' ||
+    payload.entry.entryType === 'Utility Bill';
   const suffix =
     payload.entry.entryKind === 'reversal'
       ? '-REVERSAL'
       : payload.entry.receiptStatus === 'reversed'
         ? '-VOID'
         : '';
-  const fileName = `AssetTrack-Receipt-${safeRef}${suffix}.pdf`;
+  const prefix = isExpense ? 'AssetTrack-Expense' : 'AssetTrack-Receipt';
+  const fileName = `${prefix}-${safeRef}${suffix}.pdf`;
   const pdfBlob = doc.output('blob');
   await saveOrShareExportFile({
     content: pdfBlob,

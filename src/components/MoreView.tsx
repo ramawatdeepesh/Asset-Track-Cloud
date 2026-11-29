@@ -85,21 +85,29 @@ export const MoreView: React.FC<MoreViewProps> = ({
 }) => {
   const [name, setName] = useState(profile.name);
   const [upiId, setUpiId] = useState(profile.upiId);
-  const [errors, setErrors] = useState<{ name?: string; upiId?: string }>({});
+  const [pan, setPan] = useState(profile.pan ?? '');
+  const [errors, setErrors] = useState<{ name?: string; upiId?: string; pan?: string }>({});
   const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   const [isExporting, setIsExporting] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isSendingTestAlert, setIsSendingTestAlert] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [isRefreshingSession, setIsRefreshingSession] = useState(false);
 
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const syncedProfileRef = useRef<string>(`${profile.name}|${profile.upiId}|${profile.pan ?? ''}`);
 
   useEffect(() => {
-    setName(profile.name);
-    setUpiId(profile.upiId);
-  }, [profile]);
+    const nextSig = `${profile.name}|${profile.upiId}|${profile.pan ?? ''}`;
+    if (syncedProfileRef.current !== nextSig) {
+      syncedProfileRef.current = nextSig;
+      setName(profile.name);
+      setUpiId(profile.upiId);
+      setPan(profile.pan ?? '');
+    }
+  }, [profile.name, profile.upiId, profile.pan]);
 
   const [notifPerm, setNotifPerm] = useState<NotificationPermissionStatus>('prompt');
   const { isInstallable, isInstalled, isIOS } = usePWAInstall();
@@ -112,13 +120,17 @@ export const MoreView: React.FC<MoreViewProps> = ({
     e.preventDefault();
     if (isSavingProfile) return;
 
-    const nextErrors: { name?: string; upiId?: string } = {};
+    const nextErrors: { name?: string; upiId?: string; pan?: string } = {};
     if (name.trim().length < 3) {
-      nextErrors.name = 'Enter landlord or estate name (at least 3 characters).';
+      nextErrors.name = 'Enter landlord or portfolio name (at least 3 characters).';
     }
     const cleanUpi = upiId.trim();
     if (cleanUpi && !/^[\w.-]+@[\w.-]+$/.test(cleanUpi)) {
-      nextErrors.upiId = 'Enter a valid UPI VPA (e.g. estates@icici).';
+      nextErrors.upiId = 'Enter a valid UPI VPA (e.g. landlord@icici).';
+    }
+    const cleanPan = pan.trim().toUpperCase();
+    if (cleanPan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
+      nextErrors.pan = 'Enter a valid 10-character PAN (e.g. ABCDE1234F) or leave blank.';
     }
 
     setErrors(nextErrors);
@@ -129,6 +141,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
       await onUpdateProfile({
         name: name.trim(),
         upiId: cleanUpi,
+        pan: cleanPan || undefined,
       });
     } catch {
       // Toast handled by parent
@@ -228,22 +241,44 @@ export const MoreView: React.FC<MoreViewProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={isSigningOut}
-            onClick={async () => {
-              setIsSigningOut(true);
-              try {
-                await onSignOut();
-              } finally {
-                setIsSigningOut(false);
-              }
-            }}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F1F4F8] disabled:opacity-60"
-          >
-            <LogOut className="h-3.5 w-3.5 text-[#475569]" />
-            <span>{isSigningOut ? 'Signing out...' : 'Sign Out'}</span>
-          </button>
+          {!confirmSignOut ? (
+            <button
+              type="button"
+              disabled={isSigningOut}
+              onClick={() => setConfirmSignOut(true)}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F1F4F8] disabled:opacity-60"
+            >
+              <LogOut className="h-3.5 w-3.5 text-[#475569]" />
+              <span>Sign Out</span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={isSigningOut}
+                onClick={() => setConfirmSignOut(false)}
+                className="inline-flex h-9 items-center rounded-[8px] border border-[#E2E8F0] bg-white px-2.5 text-[11.5px] font-semibold text-[#475569]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSigningOut}
+                onClick={async () => {
+                  setIsSigningOut(true);
+                  try {
+                    await onSignOut();
+                  } finally {
+                    setIsSigningOut(false);
+                    setConfirmSignOut(false);
+                  }
+                }}
+                className="inline-flex h-9 items-center rounded-[8px] bg-[#DC2626] px-2.5 text-[11.5px] font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-60"
+              >
+                {isSigningOut ? 'Signing out...' : 'Confirm'}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="rounded-[10px] border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2.5 space-y-1">
@@ -252,7 +287,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
             <span className="tabular-nums">₹0 / Free</span>
           </div>
           <p className="text-[11.5px] text-[#047857] tabular-nums">
-            Active portfolio: {propertyCount} {propertyCount === 1 ? 'estate' : 'estates'} · {unitCount} {unitCount === 1 ? 'unit' : 'units'} · Unlimited estates, units, cloud sync &amp; monthly books.
+            Active portfolio: {propertyCount} {propertyCount === 1 ? 'property' : 'properties'} · {unitCount} {unitCount === 1 ? 'unit' : 'units'} · Unlimited properties, units, cloud sync &amp; monthly books.
           </p>
         </div>
 
@@ -385,7 +420,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
         <form onSubmit={handleSaveProfile} noValidate className="mt-3.5 space-y-3.5">
           <div>
             <label htmlFor="profile-name" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
-              Estate / Landlord Name
+              Landlord / Portfolio Name
             </label>
             <input
               id="profile-name"
@@ -409,13 +444,32 @@ export const MoreView: React.FC<MoreViewProps> = ({
               type="text"
               value={upiId}
               onChange={(e) => setUpiId(e.target.value)}
-              placeholder="e.g. estates@icici"
+              placeholder="e.g. landlord@icici"
               aria-invalid={Boolean(errors.upiId)}
               className={`asset-input-field h-12 w-full rounded-[8px] border bg-white px-3.5 text-[14px] text-[#0F172A] ${
                 errors.upiId ? 'border-[#DC2626]' : 'border-[#E2E8F0]'
               }`}
             />
             <FieldError error={errors.upiId} />
+          </div>
+
+          <div>
+            <label htmlFor="profile-pan" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
+              Landlord PAN <span className="font-normal text-[#64748B]">(Optional · printed on HRA receipts &gt; ₹1L/yr)</span>
+            </label>
+            <input
+              id="profile-pan"
+              type="text"
+              maxLength={10}
+              value={pan}
+              onChange={(e) => setPan(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+              placeholder="e.g. ABCDE1234F"
+              aria-invalid={Boolean(errors.pan)}
+              className={`asset-input-field h-12 w-full rounded-[8px] border bg-white px-3.5 text-[14px] uppercase tracking-wider text-[#0F172A] tabular-nums ${
+                errors.pan ? 'border-[#DC2626]' : 'border-[#E2E8F0]'
+              }`}
+            />
+            <FieldError error={errors.pan} />
           </div>
 
           <button

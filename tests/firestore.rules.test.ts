@@ -29,6 +29,7 @@ test('Firestore rules cover every collection declared in firebase-blueprint.json
     'match /reminders/{reminderId}',
     'match /activity/{eventId}',
     'match /photos/{photoId}',
+    'match /attachments/{docId}',
   ];
   assert.equal(Object.keys(blueprint.firestore).length, expectedMatchBlocks.length);
   for (const block of expectedMatchBlocks) {
@@ -41,39 +42,64 @@ test('Dirty Dozen #1-#3: Strict verified owner isolation and zero blanket list/g
   assert.match(rulesSource, /request\.auth\.uid == userId/);
   assert.doesNotMatch(rulesSource, /allow\s+(read|list|get)\s*:\s*if\s+isSignedIn\(\)\s*;/);
   assert.match(rulesSource, /allow list: if isVerifiedOwner\(userId\) && existing\(\)\.ownerId == request\.auth\.uid;/);
+  assert.match(rulesSource, /function canDeleteOwnedDoc\(userId, docId\)/);
+  assert.match(rulesSource, /\(resource == null \|\| existing\(\)\.ownerId == request\.auth\.uid\)/);
 });
 
-test('Dirty Dozen #4-#6: Strict key allowlists, path ID hardening, and string bounds', () => {
+test('Dirty Dozen #4-#6: Strict key allowlists, path ID hardening, safe imageUrl, and media bounds', () => {
   assert.match(rulesSource, /id\.matches\('\^\[a-zA-Z0-9_\\\\-\]\+\$'\)/);
   assert.match(rulesSource, /data\.keys\(\)\.hasAll\(/);
   assert.match(rulesSource, /data\.keys\(\)\.hasOnly\(/);
   assert.match(rulesSource, /affectedKeys\(\)\.hasOnly\(/);
+  assert.match(rulesSource, /\(data\.imageUrl == '' \|\| data\.imageUrl\.matches\('\^https:\/\/\.\*'\)\)/);
   assert.match(rulesSource, /data\.dataUrl\.size\(\) <= 220000/);
   assert.match(rulesSource, /data\.dataUrl\.matches\('\^data:image\/\(jpeg\|webp\|png\);base64,\.\*'\)/);
+  assert.match(rulesSource, /data\.dataUrl\.size\(\) <= 450000/);
+  assert.match(rulesSource, /data\.dataUrl\.matches\('\^data:\(image\/\(jpeg\|webp\|png\)\|application\/pdf\);base64,\.\*'\)/);
 });
 
-test('Dirty Dozen #7-#10: Temporal integrity, immutability, terminal state locking, and append-only audits', () => {
+test('Dirty Dozen #7-#10: Temporal integrity, immutability, financial sign invariants, and append-only audits', () => {
   assert.match(rulesSource, /incoming\(\)\.createdAt == request\.time/);
   assert.match(rulesSource, /incoming\(\)\.updatedAt == request\.time/);
   assert.match(rulesSource, /incoming\(\)\.createdAt == existing\(\)\.createdAt/);
+  assert.match(rulesSource, /incoming\(\)\.billingCycle == existing\(\)\.billingCycle/);
   assert.match(rulesSource, /incoming\(\)\.dataUrl == existing\(\)\.dataUrl/);
+  assert.match(rulesSource, /data\.entryKind == 'payment'[\s\S]*data\.totalAmount > 0/);
+  assert.match(rulesSource, /data\.entryKind == 'expense'[\s\S]*data\.rentAmount == 0/);
+  assert.match(rulesSource, /data\.entryKind == 'reversal'[\s\S]*data\.totalAmount < 0/);
   assert.match(rulesSource, /existing\(\)\.receiptStatus == 'posted'/);
   assert.match(rulesSource, /incoming\(\)\.receiptStatus == 'reversed'/);
   assert.match(rulesSource, /existing\(\)\.status == 'active'/);
   assert.ok(
-    (rulesSource.match(/allow update: if false;/g) || []).length >= 2,
-    'Reminders and activity collections must be append-only'
+    (rulesSource.match(/allow update: if false;/g) || []).length >= 3,
+    'Reminders, activity, and attachments collections must block updates'
   );
 });
 
-test('Dirty Dozen #11-#12: Array bounding and Master Gate relational existence checks', () => {
-  assert.match(rulesSource, /data\.contactNumbers\.size\(\) <= 5/);
-  assert.match(rulesSource, /isValidContactNumber\(data\.contactNumbers\[0\]\)/);
-  assert.match(rulesSource, /data\.photoIds\.size\(\) <= 6/);
-  assert.match(rulesSource, /isValidId\(data\.photoIds\[0\]\)/);
+test('Dirty Dozen #11-#12: Full bounded array slot validation and Master Gate relational existence checks', () => {
+  assert.match(rulesSource, /function isValidContactNumberList\(items\)/);
+  assert.match(rulesSource, /items\.size\(\) <= 5/);
+  for (let i = 0; i < 5; i += 1) {
+    assert.ok(
+      rulesSource.includes(`isValidContactNumber(items[${i}])`),
+      `Missing contactNumbers[${i}] validator`
+    );
+  }
+  assert.match(rulesSource, /function isValidPhotoIdList\(ids\)/);
+  assert.match(rulesSource, /ids\.size\(\) <= 6/);
+  for (let i = 0; i < 6; i += 1) {
+    assert.ok(
+      rulesSource.includes(`isValidId(ids[${i}])`),
+      `Missing photoIds[${i}] validator`
+    );
+  }
   assert.match(rulesSource, /existsAfter\(\/databases\/\$\(database\)\/documents\/users\/\$\(userId\)\)/);
   assert.match(
     rulesSource,
     /existsAfter\(\/databases\/\$\(database\)\/documents\/users\/\$\(userId\)\/properties\/\$\(incoming\(\)\.propertyId\)\)/
+  );
+  assert.match(
+    rulesSource,
+    /existsAfter\(\/databases\/\$\(database\)\/documents\/users\/\$\(userId\)\/units\/\$\(incoming\(\)\.unitId\)\)/
   );
 });

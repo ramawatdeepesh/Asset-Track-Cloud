@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Privacy Policy — Asset Track</title>
+    <title>Privacy Policy — Asset Track Cloud</title>
     <style>
       body {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -21,28 +21,11 @@
         border-radius: 16px;
         padding: 32px 28px;
       }
-      h1 {
-        margin: 0 0 6px;
-        font-size: 26px;
-        letter-spacing: -0.02em;
-      }
-      .meta {
-        font-size: 13px;
-        color: #64748b;
-        margin-bottom: 24px;
-      }
-      h2 {
-        margin: 24px 0 8px;
-        font-size: 17px;
-        color: #0f172a;
-      }
-      p, li {
-        font-size: 14.5px;
-        color: #334155;
-      }
-      ul {
-        padding-left: 20px;
-      }
+      h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.02em; }
+      .meta { font-size: 13px; color: #64748b; margin-bottom: 24px; }
+      h2 { margin: 24px 0 8px; font-size: 17px; color: #0f172a; }
+      p, li { font-size: 14.5px; color: #334155; }
+      ul { padding-left: 20px; }
       .callout {
         background: #eff6ff;
         border: 1px solid #bfdbfe;
@@ -52,58 +35,49 @@
         color: #1e3a8a;
         margin: 18px 0;
       }
-      a {
-        color: #1d4ed8;
-      }
+      a { color: #1d4ed8; }
     </style>
   </head>
   <body>
     <main>
-      <h1>Privacy Policy — Asset Track</h1>
+      <h1>Privacy Policy — Asset Track Cloud</h1>
       <div class="meta">
-        Package ID: <code>com.fytrek.assettrack</code> &middot; Version 2026-11-v1 &middot; Effective 19 November 2026
+        Web App: <code>www.trytastytrek.com</code> &middot; Version 2026-11-v2 &middot; Effective 28 November 2026
       </div>
 
       <div class="callout">
-        <strong>Offline-First Guarantee:</strong> Asset Track stores all properties, units, tenant KYC details, attachments, rent ledgers, expenses, and monthly financial reports strictly on your device inside an AES-256-GCM encrypted vault. We do not collect, upload, or sell your rental portfolio data.
+        <strong>Private Cloud Isolation:</strong> Asset Track Cloud stores your properties, units, tenants, rent obligations, payment ledger, expenses, photos, and compressed document attachments inside your private Google-authenticated Firestore workspace. Only your verified account can read or modify your data. We never sell or share your portfolio data.
       </div>
 
-      <h2>1. Data Stored Strictly on Your Device</h2>
+      <h2>1. Data Stored in Your Private Cloud Workspace</h2>
       <p>
-        All customer portfolio data—including property names and addresses, unit rent configurations, tenant contact numbers, PAN numbers, rental agreements, ID proofs, payment receipts, expenses, and reminders—is encrypted and stored locally on your device using IndexedDB and Web Crypto (AES-256-GCM). We cannot access, inspect, or recover your vault data.
+        When you sign in with Google, your portfolio data—including property addresses, unit rent settings, tenant contact details, optional PAN numbers, compressed agreement/ID proof attachments, payment receipts, expenses, and reminders—is stored in a user-scoped Cloud Firestore workspace isolated to your Google account UID via strict server-side security rules.
       </p>
 
-      <h2>2. Minimal Technical Data for Pro Lifetime Licensing</h2>
+      <h2>2. Local Caching &amp; Large Attachments</h2>
       <p>
-        When you purchase, restore, verify, or transfer <strong>Asset Track Pro Lifetime</strong>, the app communicates with our licensing endpoint solely to verify your entitlement and enforce the 1 active device + 1 free device transfer policy. Only the following technical metadata is processed:
+        To keep previews fast and reliable, compressed images and small PDF attachments (up to ~300 KB) sync automatically to your Cloud workspace and cache locally in your browser's IndexedDB. Larger PDF files remain stored locally on the device where they were uploaded and are included whenever you export an encrypted <code>.atbak</code> backup.
       </p>
-      <ul>
-        <li>An anonymous, randomly generated Device Installation Code (e.g., <code>AT-XXXX-XXXX-XXXX</code>).</li>
-        <li>Google Play Billing purchase tokens or Apple StoreKit transaction verification receipts.</li>
-        <li>A hashed Recovery Code and License ID to enable secure device transfer or recovery.</li>
-      </ul>
-      <p>No landlord profile, tenant identity, property record, or financial transaction is ever sent to the licensing server.</p>
 
-      <h2>3. Device Permissions</h2>
+      <h2>3. Device Permissions &amp; External Actions</h2>
       <ul>
-        <li><strong>Biometrics (Face ID / Fingerprint):</strong> Used solely on-device via Android Keystore or iOS Keychain to unlock your encrypted vault. Biometric templates never leave your device.</li>
-        <li><strong>Local Notifications:</strong> Scheduled locally on-device for rent due dates, overdue reminders, and lease expiry alerts without internet connectivity.</li>
-        <li><strong>Export &amp; Share Sheet:</strong> Triggered only when you explicitly export encrypted backups (<code>.atbak</code>), HRA PDF receipts, or Monthly Offline Books (PDF/CSV).</li>
+        <li><strong>Notifications:</strong> Optional browser/device alerts for rent due dates, overdue follow-ups, and lease expiries.</li>
+        <li><strong>WhatsApp &amp; Share Sheet:</strong> Triggered only when you explicitly tap to send a rent reminder, share a property enquiry kit, or export a receipt/report.</li>
       </ul>
 
       <h2>4. Tenant Personal Data &amp; India DPDP Act (2023)</h2>
       <p>
-        Because landlords and property managers enter third-party personal data (such as tenant phone numbers, PAN, ID proofs, and agreements) directly onto their own device, the user acts as the Data Fiduciary for those records and is responsible for obtaining lawful tenant consent and securing device access and backups.
+        Landlords and property managers entering tenant personal information (phone numbers, PAN, rental agreements, or ID proofs) act as the Data Fiduciary for those records and are responsible for obtaining lawful tenant consent and safeguarding their Google account credentials.
       </p>
 
-      <h2>5. Data Retention &amp; Deletion</h2>
+      <h2>5. Data Export, Retention &amp; Deletion</h2>
       <p>
-        You may permanently delete all local portfolio data at any time via <em>More &amp; Settings &rarr; Reset Complete Application Data</em>, from the vault lock screen recovery menu, or by uninstalling the app.
+        You may export an AES-256-GCM password-encrypted backup (<code>.atbak</code>) or permanently delete all portfolio records at any time via <em>More &amp; Settings &rarr; Reset Cloud Portfolio Data</em>.
       </p>
 
-      <h2>6. Contact Us</h2>
+      <h2>6. Contact</h2>
       <p>
-        For privacy or licensing inquiries, contact Fytrek at <a href="mailto:support@fytrek.com">support@fytrek.com</a>. See also our <a href="/terms-of-use.html">Terms of Use</a>.
+        For privacy inquiries, contact <a href="mailto:support@trytastytrek.com">support@trytastytrek.com</a>. See also our <a href="/terms-of-use.html">Terms of Use</a>.
       </p>
     </main>
   </body>

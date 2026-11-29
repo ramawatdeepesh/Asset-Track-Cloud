@@ -25,8 +25,16 @@ export type CityFilter = 'All' | string;
 export interface LandlordProfile {
   name: string;
   upiId: string;
-  /** @deprecated Legacy field kept optional only for migration compatibility */
+  /** Optional Landlord PAN for Section 10(13A) HRA Rent Receipts (required in India when annual rent > ₹1,00,000) */
   pan?: string;
+}
+
+export interface CloudAttachmentDoc {
+  id: string;
+  fileName: string;
+  mimeType: 'image/jpeg' | 'image/webp' | 'image/png' | 'application/pdf';
+  dataUrl: string;
+  createdAtIso?: string;
 }
 
 export interface Property {
@@ -166,6 +174,7 @@ export interface LedgerEntry {
   id: string;
   unitId: string;
   propertyId: string;
+  tenantId?: string;
   tenantName: string;
   billingCycle: string; // e.g. "Nov 2026"
   billingCycleIso?: string; // e.g. "2026-11"

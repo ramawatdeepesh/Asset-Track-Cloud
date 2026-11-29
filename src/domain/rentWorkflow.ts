@@ -128,6 +128,164 @@ export function shiftBillingCycle(billingCycle: string, deltaMonths: number): st
 }
 
 /**
+ * Adds deltaMonths to a YYYY-MM-DD date while safely clamping month-end days
+ * (e.g., 2026-03-31 + 11 months => 2027-02-28 instead of overflowing to 2027-03-03).
+ */
+export function addMonthsDateOnly(iso: string, deltaMonths: number): string {
+  const parsed = parseIsoDateOnly(iso);
+  const targetFirst = new Date(Date.UTC(parsed.year, parsed.month - 1 + deltaMonths, 1));
+  const targetYear = targetFirst.getUTCFullYear();
+  const targetMonth = targetFirst.getUTCMonth() + 1;
+  const clampedDay = Math.min(parsed.day, daysInMonth(targetYear, targetMonth));
+  return formatDateOnlyUtc(targetYear, targetMonth, clampedDay);
+}
+
+/**
+ * Selects the target RentObligation when recording a payment for a unit on a chosen billing cycle.
+ * Always prefers an obligation matching the exact selected cycle first, before falling back to
+ * the oldest open unpaid balance.
+ */
+export function selectPaymentTargetObligation(params: {
+  obligations: RentObligation[];
+  unitId: string;
+  selectedCycleIso: string;
+}): RentObligation | null {
+  const unitObs = params.obligations.filter((o) => o.unitId === params.unitId);
+  if (unitObs.length === 0) return null;
+
+  const exactCycle = unitObs.find((o) => o.billingCycle === params.selectedCycleIso);
+  if (exactCycle) return exactCycle;
+
+  const oldestOpen = [...unitObs]
+    .filter((o) => o.balance > 0)
+    .sort((a, b) => a.billingCycle.localeCompare(b.billingCycle))[0];
+  return oldestOpen ?? null;
+}
+
+/**
+ * Resolves the historical tenant for a receipt entry without leaking a newer occupant's PAN/phone.
+ */
+export function resolveReceiptTenant<
+  T extends { id: string; name: string; unitId: string; lastUnitId?: string }
+>(params: {
+  entry: Pick<LedgerEntry, 'tenantId' | 'tenantName' | 'unitId' | 'entryKind' | 'entryType'>;
+  unit: { tenantId: string | null } | null;
+  tenants: T[];
+  exTenants: T[];
+}): T | null {
+  const { entry, unit, tenants, exTenants } = params;
+  if (
+    entry.entryKind === 'expense' ||
+    entry.entryType === 'Maintenance Expense' ||
+    entry.entryType === 'Utility Bill'
+  ) {
+    return null;
+  }
+
+  const allTenants = [...tenants, ...exTenants];
+  if (entry.tenantId) {
+    const byId = allTenants.find((t) => t.id === entry.tenantId);
+    if (byId) return byId;
+  }
+
+  const normalizedEntryName = entry.tenantName.trim().toLowerCase();
+  if (normalizedEntryName) {
+    const sameUnitAndName = allTenants.find(
+      (t) =>
+        t.name.trim().toLowerCase() === normalizedEntryName &&
+        (t.unitId === entry.unitId || t.lastUnitId === entry.unitId)
+    );
+    if (sameUnitAndName) return sameUnitAndName;
+
+    const byName = allTenants.find((t) => t.name.trim().toLowerCase() === normalizedEntryName);
+    if (byName) return byName;
+  }
+
+  // Only fall back to current unit tenant if entry has no tenantName or matches them
+  if (unit?.tenantId) {
+    const active = tenants.find((t) => t.id === unit.tenantId) ?? null;
+    if (active && (!normalizedEntryName || active.name.trim().toLowerCase() === normalizedEntryName)) {
+      return active;
+    }
+  }
+  return null;
+}
+
+/**
+ * Unified per-unit expected rent calculation for any YYYY-MM billing cycle.
+ * Guarantees 100% consistency between Home KPI card, 6-Month Cashflow Chart, and Monthly Books:
+ * - Uses obligation.amountDue for units that have an obligation in `monthIso`.
+ * - For occupied units WITHOUT an obligation in `monthIso` (only when `monthIso === currentCycleIso`),
+ *   adds prorated move-in rent + monthlyMaintenance + utilityPending.
+ */
+export function computePortfolioCycleMetrics(params: {
+  monthIso: string;
+  currentCycleIso: string;
+  units: Array<{
+    id: string;
+    monthlyRent: number;
+    monthlyMaintenance: number;
+    utilityPending: number;
+    status: RentStatus;
+    tenantId: string | null;
+  }>;
+  tenants: Array<{ id: string; leaseStart?: string }>;
+  obligations: RentObligation[];
+}): {
+  expectedRent: number;
+  pendingFromObligations: number;
+  uncoveredOccupiedCount: number;
+} {
+  const { monthIso, currentCycleIso, units, tenants, obligations } = params;
+  const tenantMap = new Map(tenants.map((t) => [t.id, t]));
+  const monthObs = obligations.filter((o) => o.billingCycle === monthIso);
+  const obByUnit = new Map<string, RentObligation[]>();
+  for (const ob of monthObs) {
+    const arr = obByUnit.get(ob.unitId) ?? [];
+    arr.push(ob);
+    obByUnit.set(ob.unitId, arr);
+  }
+
+  let expectedRent = 0;
+  let pendingFromObligations = 0;
+  let uncoveredOccupiedCount = 0;
+
+  // Include obligations for units (even if tenant later moved out)
+  const coveredUnitIds = new Set<string>();
+  for (const [unitId, unitObs] of obByUnit.entries()) {
+    coveredUnitIds.add(unitId);
+    for (const ob of unitObs) {
+      expectedRent += ob.amountDue;
+      pendingFromObligations += ob.balance;
+    }
+  }
+
+  if (monthIso === currentCycleIso) {
+    for (const unit of units) {
+      if (unit.status === 'vacant') continue;
+      if (coveredUnitIds.has(unit.id)) continue;
+      uncoveredOccupiedCount += 1;
+      const tenant = unit.tenantId ? tenantMap.get(unit.tenantId) : undefined;
+      const prorated = calculateProratedRentForMoveIn({
+        monthlyRentRupees: unit.monthlyRent,
+        billingCycle: monthIso,
+        leaseStartIso: tenant?.leaseStart,
+      });
+      const fallbackDue =
+        prorated.effectiveRentRupees +
+        (unit.monthlyMaintenance || 0) +
+        (unit.utilityPending || 0);
+      expectedRent += fallbackDue;
+      if (unit.status !== 'paid') {
+        pendingFromObligations += fallbackDue;
+      }
+    }
+  }
+
+  return { expectedRent, pendingFromObligations, uncoveredOccupiedCount };
+}
+
+/**
  * Calculates proportional monthly rent when a tenant moves in partway through a month.
  * Security deposits are never part of monthly rent or dues.
  */

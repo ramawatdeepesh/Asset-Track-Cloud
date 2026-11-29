@@ -288,8 +288,8 @@ function buildFixture() {
   return { properties, units, tenants, obligations, ledger };
 }
 
-test('canGenerateMonthlyReport gates Monthly Offline Books strictly behind Pro Lifetime entitlement', () => {
-  assert.equal(canGenerateMonthlyReport(false), false);
+test('canGenerateMonthlyReport keeps Monthly Books 100% unlocked for all Free Cloud Pro users', () => {
+  assert.equal(canGenerateMonthlyReport(false), true);
   assert.equal(canGenerateMonthlyReport(true), true);
 });
 
