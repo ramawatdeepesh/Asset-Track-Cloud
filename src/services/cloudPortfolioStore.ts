@@ -68,6 +68,7 @@ import type {
 import { inspectBackupFile } from './localVaultStore';
 import { DEFAULT_NOTIFICATION_PREFERENCES } from './localNotifications';
 import { hasIndexedDb, idbDelete, idbGet, idbGetAllKeys, idbPut, STORE_ENCRYPTED_DOCS } from './vaultDb';
+import { getStoredUserConsent, type UserConsentRecord } from '../utils/userConsent';
 
 export interface CloudPortfolioState {
   profile: LandlordProfile;
@@ -407,23 +408,41 @@ async function clearCloudAttachmentsLocally(uid: string): Promise<void> {
   }
 }
 
-export async function ensureCloudWorkspace(user: User): Promise<void> {
+export async function ensureCloudWorkspace(
+  user: User,
+  consentOverride?: UserConsentRecord | null
+): Promise<void> {
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
+  const consent = consentOverride ?? getStoredUserConsent();
   try {
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       const defaultName =
         clampStr(user.displayName ? `${user.displayName}'s Portfolio` : 'My Rental Portfolio', 140) ||
         'My Rental Portfolio';
-      await setDoc(ref, {
-        ownerId: user.uid,
-        name: defaultName,
-        upiId: '',
-        email: clampStr(user.email, 160),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        ref,
+        stripUndefined({
+          ownerId: user.uid,
+          name: defaultName,
+          upiId: '',
+          email: clampStr(user.email, 160),
+          consentVersion: consent ? clampStr(consent.version, 40) : undefined,
+          consentAcceptedAtIso: consent ? clampStr(consent.acceptedAtIso, 64) : undefined,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    } else if (consent) {
+      const existingData = snap.data() as DocumentData;
+      if (existingData.consentVersion !== consent.version) {
+        await updateDoc(ref, {
+          consentVersion: clampStr(consent.version, 40),
+          consentAcceptedAtIso: clampStr(consent.acceptedAtIso, 64),
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

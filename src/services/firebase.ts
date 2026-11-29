@@ -16,19 +16,9 @@ import { clearAccessibleCookies } from './sessionRefresh';
 
 const CUSTOM_AUTH_DOMAIN = 'auth.trytastytrek.com';
 
-function resolveAuthDomain(): string {
-  if (typeof window !== 'undefined') {
-    const host = window.location.hostname.toLowerCase();
-    if (host === 'trytastytrek.com' || host.endsWith('.trytastytrek.com')) {
-      return CUSTOM_AUTH_DOMAIN;
-    }
-  }
-  return firebaseConfig.authDomain;
-}
-
 const app = initializeApp({
   ...firebaseConfig,
-  authDomain: resolveAuthDomain(),
+  authDomain: CUSTOM_AUTH_DOMAIN,
 });
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);

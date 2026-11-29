@@ -3506,6 +3506,16 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
               setErrors((prev) => ({ ...prev, phone: undefined }));
             }
           }}
+          onContactPicked={(contact) => {
+            if (!name.trim() && contact.name) {
+              setName(contact.name);
+              setErrors((prev) => ({ ...prev, name: undefined }));
+            }
+            if (!email.trim() && contact.email) {
+              setEmail(contact.email);
+              setErrors((prev) => ({ ...prev, email: undefined }));
+            }
+          }}
           required
           error={errors.phone}
         />
@@ -4703,6 +4713,16 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
             setPhone(digits);
             if (/^[6-9]\d{9}$/.test(digits)) {
               setErrors((prev) => ({ ...prev, phone: undefined }));
+            }
+          }}
+          onContactPicked={(contact) => {
+            if (!name.trim() && contact.name) {
+              setName(contact.name);
+              setErrors((prev) => ({ ...prev, name: undefined }));
+            }
+            if (!email.trim() && contact.email) {
+              setEmail(contact.email);
+              setErrors((prev) => ({ ...prev, email: undefined }));
             }
           }}
           required

@@ -25,6 +25,11 @@ import {
   numberToIndianWords,
 } from '../src/utils/receiptPdf.ts';
 import {
+  normalizeToIndianMobileDigits,
+  parseVCardContact,
+  selectBestPhoneNumber,
+} from '../src/utils/contactPicker.ts';
+import {
   addMonthsDateOnly,
   buildRentObligationFromLease,
   buildWhatsAppClickToChatUrl,
@@ -1828,3 +1833,34 @@ test('QA-MOD-16: Receipt PDF renders Expense Voucher for maintenance/utility out
   assert.ok(voucherPdfText.includes('Suresh Plumbing Works'));
   assert.ok(!voucherPdfText.includes('Valid for Income Tax HRA exemption claims'));
 });
+
+test('QA-MOD-17: Contact picker normalizes Indian phone formats, prioritizes mobile over landline, and parses vCard (.vcf)', () => {
+  assert.equal(normalizeToIndianMobileDigits('+91 98450-42190'), '9845042190');
+  assert.equal(normalizeToIndianMobileDigits('098450 42190'), '9845042190');
+  assert.equal(normalizeToIndianMobileDigits('0091 (98450) 42190'), '9845042190');
+  assert.equal(normalizeToIndianMobileDigits('919845042190'), '9845042190');
+
+  // Prefers valid 10-digit Indian mobile (6–9 prefix) over landline number
+  const best = selectBestPhoneNumber(['080-23456789', '+91 98765 43210']);
+  assert.ok(best);
+  assert.equal(best.phoneDigits, '9876543210');
+
+  // Parses standard vCard (.vcf) with folded lines, multiple TELs, and EMAIL
+  const sampleVcf = [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    'N:Sharma;Rohan;;;',
+    'FN:Rohan',
+    ' Sharma',
+    'TEL;TYPE=HOME:080-22223333',
+    'TEL;TYPE=CELL:+91 99801 12345',
+    'EMAIL;TYPE=INTERNET:rohan.sharma@example.com',
+    'END:VCARD',
+  ].join('\r\n');
+  const parsed = parseVCardContact(sampleVcf);
+  assert.ok(parsed);
+  assert.equal(parsed.name, 'RohanSharma');
+  assert.equal(parsed.phoneDigits, '9980112345');
+  assert.equal(parsed.email, 'rohan.sharma@example.com');
+});
+

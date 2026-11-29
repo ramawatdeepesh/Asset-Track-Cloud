@@ -135,6 +135,7 @@ service cloud.firestore {
       return data.keys().hasAll(['ownerId', 'name', 'upiId', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'ownerId', 'name', 'upiId', 'pan', 'email', 'lastBackupAtIso',
+          'consentVersion', 'consentAcceptedAtIso',
           'notificationPreferences', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId
@@ -143,6 +144,8 @@ service cloud.firestore {
         && isOptionalString(data, 'pan', 24)
         && data.email is string && data.email.size() <= 160
         && isOptionalString(data, 'lastBackupAtIso', 64)
+        && isOptionalString(data, 'consentVersion', 40)
+        && isOptionalString(data, 'consentAcceptedAtIso', 64)
         && (!('notificationPreferences' in data) || isValidNotificationPrefs(data.notificationPreferences))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -470,6 +473,8 @@ service cloud.firestore {
           || incoming().diff(existing()).affectedKeys().hasOnly(['notificationPreferences', 'updatedAt'])
           // Action: Record Backup Timestamp
           || incoming().diff(existing()).affectedKeys().hasOnly(['lastBackupAtIso', 'updatedAt'])
+          // Action: Record First-Time User Consent Acceptance
+          || incoming().diff(existing()).affectedKeys().hasOnly(['consentVersion', 'consentAcceptedAtIso', 'updatedAt'])
           // Action: Restore Backup Profile + Preferences
           || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'upiId', 'pan', 'lastBackupAtIso', 'notificationPreferences', 'updatedAt'])
         );

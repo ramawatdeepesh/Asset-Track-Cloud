@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Compass,
   DoorOpen,
   Eye,
   EyeOff,
@@ -50,7 +51,7 @@ interface OverviewViewProps {
   obligations?: RentObligation[];
   ledger?: LedgerEntry[];
   cashflow: MonthlyCashflow[];
-  hasConfiguredProfile?: boolean;
+  onOpenTour?: () => void;
   onRecordPayment: (unit: Unit) => void;
   onOpenWhatsApp: (unit: Unit, tenant: Tenant) => void;
   onQuickDial: (tenant: Tenant) => void;
@@ -80,7 +81,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   obligations = [],
   ledger = [],
   cashflow,
-  hasConfiguredProfile = false,
+  onOpenTour,
   onRecordPayment,
   onOpenWhatsApp,
   onQuickDial,
@@ -328,48 +329,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     });
   }, [isViewingCurrentMonth, cashflow, selectedMonthIso, currentCycleIso, units, tenants, obligations, ledger]);
 
-  const onboardingSteps = useMemo(() => {
-    const hasProperties = properties.length > 0;
-    const hasUnits = units.length > 0;
-    const hasTenants = tenants.length > 0;
-    const steps = [
-      {
-        id: 'property',
-        label: 'Add your first property',
-        done: hasProperties,
-        actionLabel: 'Add Property',
-        onAction: () => (onAddProperty ? onAddProperty() : onNavigateTab('properties')),
-      },
-      {
-        id: 'unit',
-        label: 'Add a rental unit & monthly rent',
-        done: hasUnits,
-        actionLabel: 'Add Unit',
-        onAction: () => (onAddProperty ? onAddProperty() : onNavigateTab('properties')),
-      },
-      {
-        id: 'tenant',
-        label: 'Onboard a tenant with lease details',
-        done: hasTenants,
-        actionLabel: 'Onboard',
-        onAction: () => {
-          const firstVacant = units.find((u) => u.status === 'vacant');
-          if (firstVacant) onAssignTenant(firstVacant);
-          else onNavigateTab('tenants');
-        },
-      },
-      {
-        id: 'profile',
-        label: 'Set UPI ID & optional Landlord PAN for HRA receipts',
-        done: hasConfiguredProfile,
-        actionLabel: 'Setup',
-        onAction: () => onNavigateTab('more'),
-      },
-    ];
-    const completed = steps.filter((s) => s.done).length;
-    return { steps, completed, show: completed < steps.length && (!hasTenants || !hasConfiguredProfile) };
-  }, [properties.length, units, tenants.length, hasConfiguredProfile, onAddProperty, onAssignTenant, onNavigateTab]);
-
   const maxChartVal = useMemo(() => {
     const max = Math.max(...displayedCashflow.map((m) => Math.max(m.expected, m.collected)), 100000);
     return Math.ceil(max / 50000) * 50000;
@@ -404,6 +363,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenTour && (
+            <button
+              type="button"
+              onClick={onOpenTour}
+              aria-label="Open application tour guide"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] font-semibold text-[#475569] hover:border-[#BFDBFE] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] transition-colors whitespace-nowrap"
+            >
+              <Compass className="h-4 w-4 shrink-0 text-[#1D4ED8]" />
+              <span className="hidden sm:inline">Tour</span>
+            </button>
+          )}
           {onTogglePrivacyMode && (
             <button
               type="button"
@@ -489,62 +459,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </button>
         )}
       </div>
-
-      {/* Guided 4-Step Quick Setup Checklist for New Portfolios */}
-      {onboardingSteps.show && (
-        <section
-          aria-label="Quick setup checklist"
-          className="rounded-[16px] border border-[#BFDBFE] bg-white p-4 elevation-tier-1 space-y-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[15px] font-semibold text-[#0F172A]">
-                Get Started Checklist
-              </h2>
-              <p className="text-[12px] text-[#475569]">
-                Complete {onboardingSteps.steps.length - onboardingSteps.completed} more{' '}
-                {onboardingSteps.steps.length - onboardingSteps.completed === 1 ? 'step' : 'steps'} to run your monthly rent workflow smoothly.
-              </p>
-            </div>
-            <span className="rounded-full bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-bold text-[#1D4ED8] tabular-nums shrink-0">
-              {onboardingSteps.completed}/{onboardingSteps.steps.length}
-            </span>
-          </div>
-          <div className="divide-y divide-[#EDF2F7] rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB]">
-            {onboardingSteps.steps.map((step, idx) => (
-              <div key={step.id} className="flex items-center justify-between gap-2 px-3 py-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span
-                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
-                      step.done
-                        ? 'bg-[#059669] text-white'
-                        : 'border border-[#CBD5E1] bg-white text-[#475569]'
-                    }`}
-                  >
-                    {step.done ? '✓' : idx + 1}
-                  </span>
-                  <span
-                    className={`text-[12.5px] truncate ${
-                      step.done ? 'line-through text-[#64748B]' : 'font-medium text-[#0F172A]'
-                    }`}
-                  >
-                    {step.label}
-                  </span>
-                </div>
-                {!step.done && (
-                  <button
-                    type="button"
-                    onClick={step.onAction}
-                    className="shrink-0 rounded-[7px] bg-[#1D4ED8] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#1E40AF] transition-colors whitespace-nowrap"
-                  >
-                    {step.actionLabel}
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
 
       {/* Auto-Prompt to Generate Missing Monthly Rent Dues */}
       {isViewingCurrentMonth && metrics.uncoveredOccupiedCount > 0 && onGenerateObligations && (

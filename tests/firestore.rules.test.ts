@@ -102,4 +102,10 @@ test('Dirty Dozen #11-#12: Full bounded array slot validation and Master Gate re
     rulesSource,
     /existsAfter\(\/databases\/\$\(database\)\/documents\/users\/\$\(userId\)\/units\/\$\(incoming\(\)\.unitId\)\)/
   );
+  assert.match(rulesSource, /isOptionalString\(data, 'consentVersion', 40\)/);
+  assert.match(rulesSource, /isOptionalString\(data, 'consentAcceptedAtIso', 64\)/);
+  assert.match(
+    rulesSource,
+    /affectedKeys\(\)\.hasOnly\(\['consentVersion', 'consentAcceptedAtIso', 'updatedAt'\]\)/
+  );
 });

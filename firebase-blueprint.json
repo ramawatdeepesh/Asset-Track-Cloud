@@ -36,6 +36,16 @@
           "minLength": 0,
           "maxLength": 64
         },
+        "consentVersion": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "consentAcceptedAtIso": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
         "notificationPreferences": {
           "type": "object"
         },

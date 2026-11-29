@@ -79,7 +79,13 @@ import {
 } from './types/assetTrack';
 import { formatIndianPhone, formatINR } from './utils/formatters';
 import { saveOrShareExportFile } from './utils/mobileDownload';
+import { getStoredUserConsent, type UserConsentRecord } from './utils/userConsent';
 import { OverviewView } from './components/OverviewView';
+import {
+  AppTourGuideModal,
+  hasSeenAppTour,
+  markAppTourSeen,
+} from './components/AppTourGuideModal';
 import { PropertiesView } from './components/PropertiesView';
 import { LedgerFilter, LedgersView } from './components/LedgersView';
 import { TenantsView } from './components/TenantsView';
@@ -229,6 +235,9 @@ export default function App() {
   const [moveOutTenant, setMoveOutTenant] = useState<Tenant | null>(null);
   const [editingExpense, setEditingExpense] = useState<LedgerEntry | null>(null);
   const [legalDocTab, setLegalDocTab] = useState<'privacy' | 'terms' | null>(null);
+  const [isTourOpen, setIsTourOpen] = useState(false);
+  const [loadedSnapshotUid, setLoadedSnapshotUid] = useState<string | null>(null);
+  const autoTourCheckedUidRef = useRef<string | null>(null);
   const [isResetAppConfirmOpen, setIsResetAppConfirmOpen] = useState(false);
   const [ledgerMonthFilter, setLedgerMonthFilter] = useState<string>('all');
   const [ledgerStatusFilter, setLedgerStatusFilter] = useState<LedgerFilter>('all');
@@ -266,6 +275,7 @@ export default function App() {
     setMoveOutTenant(null);
     setEditingExpense(null);
     setLegalDocTab(null);
+    setIsTourOpen(false);
     setIsExportBackupOpen(false);
     setPendingRestoreModal(null);
     setIsMonthlyReportOpen(false);
@@ -323,6 +333,8 @@ export default function App() {
         setLivePhotos([]);
         setLastBackupAtIso(undefined);
         setNotificationPreferences(DEFAULT_NOTIFICATION_PREFERENCES);
+        setLoadedSnapshotUid(null);
+        autoTourCheckedUidRef.current = null;
         setCloudUser(null);
         resetOpenSheets();
       }
@@ -358,12 +370,23 @@ export default function App() {
         setNotificationPreferences(
           snap.notificationPreferences ?? DEFAULT_NOTIFICATION_PREFERENCES
         );
+        setLoadedSnapshotUid(cloudUser.uid);
       },
       (err) => {
         setLedgerError(err.message);
       }
     );
   }, [authReady, cloudUser, cloudRefreshTick]);
+
+  // Auto-launch the interactive Application Tour once for brand-new empty portfolios
+  useEffect(() => {
+    if (!authReady || !cloudUser || loadedSnapshotUid !== cloudUser.uid) return;
+    if (autoTourCheckedUidRef.current === cloudUser.uid) return;
+    autoTourCheckedUidRef.current = cloudUser.uid;
+    if (liveProperties.length === 0 && !hasSeenAppTour(cloudUser.uid)) {
+      setIsTourOpen(true);
+    }
+  }, [authReady, cloudUser, loadedSnapshotUid, liveProperties.length]);
 
   const scheduledOfflineAlerts = useMemo(
     () =>
@@ -441,13 +464,20 @@ export default function App() {
     });
   }, [liveObligations, liveLedger, liveUnits, liveTenants]);
 
-  const handleSignInWithGoogle = async () => {
+  const handleSignInWithGoogle = async (consent?: UserConsentRecord) => {
     if (isAuthBusy) return;
+    const verifiedConsent = consent ?? getStoredUserConsent();
+    if (!verifiedConsent) {
+      setAuthError(
+        'Please review and accept the first-time user consent before signing in.'
+      );
+      return;
+    }
     setIsAuthBusy(true);
     setAuthError(null);
     try {
       const user = await signInWithGoogle();
-      await ensureCloudWorkspace(user);
+      await ensureCloudWorkspace(user, verifiedConsent);
       showToast('Signed in to Asset Track Cloud');
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -1367,7 +1397,7 @@ export default function App() {
               obligations={liveObligations}
               ledger={liveLedger}
               cashflow={cashflow}
-              hasConfiguredProfile={Boolean(liveProfile.upiId.trim())}
+              onOpenTour={() => setIsTourOpen(true)}
               onRecordPayment={(unit) => handleOpenRecordPayment(unit)}
               onOpenWhatsApp={(unit, tenant) => setWaContext({ unit, tenant })}
               onQuickDial={handleQuickDial}
@@ -1518,6 +1548,7 @@ export default function App() {
               onImportBackup={handleSelectBackupFileInApp}
               onRequestResetAppData={() => setIsResetAppConfirmOpen(true)}
               onOpenLegalDoc={(tab) => setLegalDocTab(tab)}
+              onOpenTour={() => setIsTourOpen(true)}
               onInstalledToast={() => showToast('Asset Track Cloud installed to home screen')}
               onToast={showToast}
             />
@@ -1862,6 +1893,25 @@ export default function App() {
           activeTab={legalDocTab ?? 'privacy'}
           onTabChange={(tab) => setLegalDocTab(tab)}
           onClose={() => setLegalDocTab(null)}
+        />
+
+        <AppTourGuideModal
+          isOpen={isTourOpen}
+          hasProperties={liveProperties.length > 0}
+          onNavigateTab={(tab) => {
+            if (tab === 'properties') setSelectedPropertyId(null);
+            setActiveTab(tab);
+          }}
+          onClose={() => {
+            if (cloudUser) markAppTourSeen(cloudUser.uid);
+            setIsTourOpen(false);
+          }}
+          onAddFirstProperty={() => {
+            if (cloudUser) markAppTourSeen(cloudUser.uid);
+            setIsTourOpen(false);
+            setActiveTab('properties');
+            handleOpenAddPropertyOrUnit(null);
+          }}
         />
 
         <Toast toast={toast} onDismiss={() => setToast(null)} />

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookUser,
   Camera,
   Check,
   Copy,
@@ -8,10 +9,16 @@ import {
   ImagePlus,
   MessageSquare,
   Share2,
+  Upload,
   X,
 } from 'lucide-react';
 import { formatInternationalPhoneForWaMe } from '../domain/rentWorkflow';
 import type { LandlordProfile, MediaPhoto, Property, Unit } from '../types/assetTrack';
+import {
+  parseVCardContact,
+  pickContactFromDevice,
+  type PickedPhoneContact,
+} from '../utils/contactPicker';
 import {
   buildEnquiryListingText,
   generateEnquiryBrochurePdf,
@@ -56,7 +63,11 @@ export const ShareEnquirySheet: React.FC<ShareEnquirySheetProps> = ({
   const [isBusyAction, setIsBusyAction] = useState<
     null | 'share' | 'pdf' | 'download' | 'upload'
   >(null);
+  const [isPickingContact, setIsPickingContact] = useState(false);
+  const [contactPickerNotice, setContactPickerNotice] = useState<string | null>(null);
+  const [showVCardFallback, setShowVCardFallback] = useState(false);
   const quickPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const vcardInputRef = useRef<HTMLInputElement | null>(null);
 
   const relevantPhotos = useMemo(() => {
     if (!property) return [];
@@ -93,6 +104,8 @@ export const ShareEnquirySheet: React.FC<ShareEnquirySheetProps> = ({
     setCustomNote('');
     setCopied(false);
     setIsBusyAction(null);
+    setContactPickerNotice(null);
+    setShowVCardFallback(false);
   }, [isOpen, property?.id, unit?.id]);
 
   // Keep newly added photos selected automatically
@@ -485,39 +498,144 @@ export const ShareEnquirySheet: React.FC<ShareEnquirySheetProps> = ({
           </div>
 
           {/* Prospective Tenant Details (Optional) */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label
-                htmlFor="enquiry-prospect-name"
-                className="mb-1 block text-[12px] font-semibold text-[#0F172A]"
-              >
-                Prospect Name
-              </label>
-              <input
-                id="enquiry-prospect-name"
-                type="text"
-                value={prospectName}
-                onChange={(e) => setProspectName(e.target.value)}
-                placeholder="e.g. Rohan Sharma"
-                className="asset-input-field h-10 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13px] text-[#0F172A]"
-              />
+          <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label
+                  htmlFor="enquiry-prospect-name"
+                  className="mb-1 block text-[12px] font-semibold text-[#0F172A]"
+                >
+                  Prospect Name
+                </label>
+                <input
+                  id="enquiry-prospect-name"
+                  type="text"
+                  value={prospectName}
+                  onChange={(e) => setProspectName(e.target.value)}
+                  placeholder="e.g. Rohan Sharma"
+                  className="asset-input-field h-10 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13px] text-[#0F172A]"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="enquiry-prospect-phone"
+                  className="mb-1 block text-[12px] font-semibold text-[#0F172A]"
+                >
+                  WhatsApp Number
+                </label>
+                <div className="asset-input flex h-10 w-full items-center rounded-[8px] border border-[#E2E8F0] bg-white">
+                  <input
+                    id="enquiry-prospect-phone"
+                    type="tel"
+                    inputMode="numeric"
+                    autoComplete="tel-national"
+                    value={prospectPhone}
+                    onChange={(e) => {
+                      setProspectPhone(e.target.value);
+                      if (contactPickerNotice) setContactPickerNotice(null);
+                    }}
+                    placeholder="10-digit mobile"
+                    className="h-full min-w-0 flex-1 bg-transparent px-3 text-[13px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    disabled={isPickingContact}
+                    onClick={async () => {
+                      if (isPickingContact) return;
+                      setIsPickingContact(true);
+                      setContactPickerNotice(null);
+                      try {
+                        const res = await pickContactFromDevice();
+                        if (res.status === 'selected') {
+                          const applyPicked = (c: PickedPhoneContact) => {
+                            setProspectPhone(c.phoneDigits);
+                            if (!prospectName.trim() && c.name) {
+                              setProspectName(c.name);
+                            }
+                            setContactPickerNotice(null);
+                            setShowVCardFallback(false);
+                          };
+                          applyPicked(res.contact);
+                        } else if (res.status === 'unsupported') {
+                          setContactPickerNotice(res.reason);
+                          setShowVCardFallback(true);
+                        } else if (res.status === 'error') {
+                          setContactPickerNotice(res.message);
+                          setShowVCardFallback(false);
+                        }
+                      } finally {
+                        setIsPickingContact(false);
+                      }
+                    }}
+                    title="Pick from phone contacts"
+                    aria-label="Pick WhatsApp number from phone contacts"
+                    className="inline-flex h-full shrink-0 items-center gap-1 rounded-r-[7px] border-l border-[#E2E8F0] bg-[#F8F9FB] px-2.5 text-[11.5px] font-semibold text-[#1D4ED8] hover:bg-[#EFF6FF] active:bg-[#DBEAFE] transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    <BookUser className="h-3.5 w-3.5 shrink-0" />
+                    <span>Contacts</span>
+                  </button>
+                </div>
+              </div>
             </div>
-            <div>
-              <label
-                htmlFor="enquiry-prospect-phone"
-                className="mb-1 block text-[12px] font-semibold text-[#0F172A]"
-              >
-                WhatsApp Number
-              </label>
-              <input
-                id="enquiry-prospect-phone"
-                type="tel"
-                value={prospectPhone}
-                onChange={(e) => setProspectPhone(e.target.value)}
-                placeholder="10-digit mobile"
-                className="asset-input-field h-10 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13px] text-[#0F172A] tabular-nums"
-              />
-            </div>
+
+            {contactPickerNotice && (
+              <div className="rounded-[10px] border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-[11.5px] leading-4 text-[#1E3A8A]">
+                <div className="flex items-start justify-between gap-2">
+                  <span>{contactPickerNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setContactPickerNotice(null);
+                      setShowVCardFallback(false);
+                    }}
+                    aria-label="Dismiss contact picker notice"
+                    className="rounded p-0.5 text-[#1D4ED8] hover:bg-[#DBEAFE] shrink-0"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {showVCardFallback && (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      onClick={() => vcardInputRef.current?.click()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-[#93C5FD] bg-white px-2.5 text-[11.5px] font-semibold text-[#1D4ED8] hover:bg-[#F8FAFC] cursor-pointer"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Import Contact (.vcf)</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <input
+              ref={vcardInputRef}
+              type="file"
+              accept=".vcf,text/vcard,text/x-vcard"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                try {
+                  const text = await file.text();
+                  const parsed = parseVCardContact(text);
+                  if (!parsed) {
+                    setContactPickerNotice('No valid phone number was found in that .vcf contact card.');
+                    return;
+                  }
+                  setProspectPhone(parsed.phoneDigits);
+                  if (!prospectName.trim() && parsed.name) {
+                    setProspectName(parsed.name);
+                  }
+                  setContactPickerNotice(null);
+                  setShowVCardFallback(false);
+                } catch {
+                  setContactPickerNotice('Unable to read the selected .vcf contact file.');
+                }
+              }}
+              className="hidden"
+            />
           </div>
 
           {/* Custom Note */}

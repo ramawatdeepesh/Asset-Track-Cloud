@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  CheckCircle2,
   Cloud,
   FileCheck2,
   FileSpreadsheet,
@@ -11,6 +12,12 @@ import {
 } from 'lucide-react';
 import heroResidenceImg from '../assets/images/prop_bengaluru_indiranagar_1794744185468.jpg';
 import {
+  getStoredUserConsent,
+  saveUserConsentAcceptance,
+  type UserConsentRecord,
+} from '../utils/userConsent';
+import { LegalDocumentSheet } from './LegalDocumentSheet';
+import {
   PWAInstallButton,
   PWAInstallPromptCard,
 } from './PWAInstallBanner';
@@ -20,7 +27,7 @@ import { Toast, ToastMessage } from './Toast';
 interface LoginViewProps {
   isBusy: boolean;
   authError: string | null;
-  onSignInWithGoogle: () => Promise<void>;
+  onSignInWithGoogle: (consent: UserConsentRecord) => Promise<void>;
   toast: ToastMessage | null;
   onDismissToast: () => void;
   onInstalledToast: () => void;
@@ -91,11 +98,11 @@ const CAPABILITIES = [
   {
     icon: Cloud,
     title: 'Real-time Cloud Sync across devices',
-    detail: 'Access your estates, units, tenants, and ledger from phone or desktop.',
+    detail: 'Access your properties, units, tenants, and ledger from phone or desktop.',
   },
   {
     icon: Sparkles,
-    title: '100% Free Pro — Unlimited estates & units',
+    title: '100% Free Pro — Unlimited properties & units',
     detail: 'Zero paywalls, zero subscriptions, and full Monthly PDF/CSV books included.',
   },
   {
@@ -118,6 +125,34 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onDismissToast,
   onInstalledToast,
 }) => {
+  const [storedConsent, setStoredConsent] = useState<UserConsentRecord | null>(() =>
+    getStoredUserConsent()
+  );
+  const [consentChecked, setConsentChecked] = useState<boolean>(() => storedConsent !== null);
+  const [consentError, setConsentError] = useState<string | null>(null);
+  const [legalSheetTab, setLegalSheetTab] = useState<'privacy' | 'terms' | null>(null);
+  const consentCheckboxRef = useRef<HTMLInputElement | null>(null);
+
+  const hasPreviouslyConsented = storedConsent !== null;
+
+  const handleContinueClick = async () => {
+    if (isBusy) return;
+    if (!hasPreviouslyConsented && !consentChecked) {
+      setConsentError(
+        'Please review and check the user consent box above before signing in for the first time.'
+      );
+      consentCheckboxRef.current?.focus();
+      return;
+    }
+
+    setConsentError(null);
+    const activeConsent = storedConsent ?? saveUserConsentAcceptance();
+    if (!storedConsent) {
+      setStoredConsent(activeConsent);
+    }
+    await onSignInWithGoogle(activeConsent);
+  };
+
   return (
     <div className="min-h-[100dvh] w-full max-w-full overflow-x-clip bg-[#F1F4F8] text-[#0F172A] lg:flex lg:items-center lg:justify-center lg:bg-[radial-gradient(ellipse_at_top_left,_rgba(29,78,216,0.08)_0%,_rgba(241,244,248,1)_52%)] lg:p-8">
       <div className="mx-auto flex min-h-[100dvh] w-full max-w-[430px] flex-col overflow-x-clip bg-[#F8F9FB] sm:border-x sm:border-[#E2E8F0] lg:min-h-[620px] lg:max-w-[980px] lg:grid lg:grid-cols-12 lg:overflow-hidden lg:rounded-[24px] lg:border lg:border-[#E2E8F0] lg:bg-white lg:elevation-tier-3">
@@ -157,7 +192,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   Asset Track Cloud
                 </p>
                 <p className="text-[11px] font-medium tracking-[0.06em] uppercase text-white/75">
-                  Estate Portfolio &amp; Rent Ledger
+                  Property Portfolio &amp; Rent Ledger
                 </p>
               </div>
             </div>
@@ -190,11 +225,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
         {/* Right Panel / Mobile Main */}
         <main
-          className="flex min-w-0 w-full flex-1 flex-col justify-between px-4 pt-3 sm:px-6 lg:col-span-6 lg:bg-white lg:p-10"
+          className="flex min-w-0 w-full flex-1 flex-col justify-between px-4 pt-3 sm:px-6 lg:col-span-6 lg:bg-white lg:p-9"
           style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 24px)' }}
         >
-          <div className="flex min-w-0 w-full flex-1 flex-col justify-between space-y-6">
-            <div className="min-w-0 space-y-5">
+          <div className="flex min-w-0 w-full flex-1 flex-col justify-between space-y-5">
+            <div className="min-w-0 space-y-4">
               <div className="hidden items-center justify-between lg:flex">
                 <span className="text-[11px] font-bold tracking-[0.09em] uppercase text-[#1D4ED8]">
                   Cloud Workspace · All Pro Included
@@ -205,62 +240,153 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 />
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <p className="text-[11px] font-bold tracking-[0.09em] uppercase text-[#1D4ED8] lg:hidden">
                   Cloud Sync · 100% Free Pro
                 </p>
-                <h1 className="text-[26px] font-bold leading-[1.18] tracking-[-0.025em] text-[#0F172A] text-balance lg:text-[28px]">
+                <h1 className="text-[25px] font-bold leading-[1.18] tracking-[-0.025em] text-[#0F172A] text-balance lg:text-[27px]">
                   Sign in to your rental ledger
                 </h1>
-                <p className="text-[14px] leading-[1.55] text-[#475569]">
+                <p className="text-[13.5px] leading-[1.5] text-[#475569]">
                   Sync unlimited properties, rental units, tenant leases, HRA receipts, and monthly financial books across all your devices — completely free.
                 </p>
               </div>
 
               {/* Included Pro Capabilities Grid */}
-              <div className="space-y-2.5 rounded-[14px] border border-[#E2E8F0] bg-[#F8F9FB] p-4">
-                <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2.5">
-                  <span className="text-[12px] font-bold uppercase tracking-[0.06em] text-[#0F172A]">
+              <div className="space-y-2 rounded-[14px] border border-[#E2E8F0] bg-[#F8F9FB] p-3.5">
+                <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2">
+                  <span className="text-[11.5px] font-bold uppercase tracking-[0.06em] text-[#0F172A]">
                     Included Free With Cloud Pro
                   </span>
                   <span className="text-[11px] font-bold text-[#059669]">
                     ₹0 Forever
                   </span>
                 </div>
-                <div className="grid grid-cols-1 gap-2.5 pt-0.5">
+                <div className="grid grid-cols-1 gap-2 pt-0.5">
                   <div className="flex items-start gap-2.5">
                     <Cloud className="mt-0.5 h-4 w-4 shrink-0 text-[#1D4ED8]" />
-                    <div className="text-[12.5px] leading-4 text-[#334155]">
+                    <div className="text-[12px] leading-4 text-[#334155]">
                       <strong className="font-semibold text-[#0F172A]">Live Cloud Sync:</strong>{' '}
                       Private Firestore workspace protected by your Google account.
                     </div>
                   </div>
                   <div className="flex items-start gap-2.5">
                     <FileSpreadsheet className="mt-0.5 h-4 w-4 shrink-0 text-[#1D4ED8]" />
-                    <div className="text-[12.5px] leading-4 text-[#334155]">
+                    <div className="text-[12px] leading-4 text-[#334155]">
                       <strong className="font-semibold text-[#0F172A]">Monthly Books (PDF &amp; CSV):</strong>{' '}
                       Full P&amp;L, rent roll, escrow summary, and transaction register.
                     </div>
                   </div>
                   <div className="flex items-start gap-2.5">
                     <MessageSquare className="mt-0.5 h-4 w-4 shrink-0 text-[#1D4ED8]" />
-                    <div className="text-[12.5px] leading-4 text-[#334155]">
+                    <div className="text-[12px] leading-4 text-[#334155]">
                       <strong className="font-semibold text-[#0F172A]">Unlimited Portfolio:</strong>{' '}
-                      Unlimited estates, units, HRA PDF receipts &amp; WhatsApp reminders.
+                      Unlimited properties, units, HRA PDF receipts &amp; WhatsApp reminders.
                     </div>
                   </div>
                 </div>
               </div>
 
-              <FieldError error={authError ?? undefined} />
+              {/* First-Time User Consent Card */}
+              {!hasPreviouslyConsented && (
+                <section
+                  aria-label="First-time user consent"
+                  className={`rounded-[14px] border p-3.5 transition-colors ${
+                    consentError
+                      ? 'border-[#DC2626] bg-[#FEF2F2]'
+                      : consentChecked
+                      ? 'border-[#BFDBFE] bg-[#EFF6FF]/70'
+                      : 'border-[#CBD5E1] bg-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-[#1D4ED8]" />
+                    <h2 className="text-[12.5px] font-bold text-[#0F172A]">
+                      First-Time User Consent
+                    </h2>
+                  </div>
+
+                  <ul className="mt-2 space-y-1.5 text-[11.5px] leading-4 text-[#334155]">
+                    <li className="flex items-start gap-2">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#1D4ED8]" />
+                      <span>
+                        <strong className="font-semibold text-[#0F172A]">Private Cloud Storage:</strong>{' '}
+                        Your Google email, properties, rent ledger, photos, and compressed documents are stored privately in your isolated Cloud workspace.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#1D4ED8]" />
+                      <span>
+                        <strong className="font-semibold text-[#0F172A]">Tenant Privacy (DPDP Act 2023):</strong>{' '}
+                        You confirm you have lawful tenant consent before recording tenant contact numbers, PAN, ID proofs, or lease agreements.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#1D4ED8]" />
+                      <span>
+                        <strong className="font-semibold text-[#0F172A]">Recordkeeping Tool:</strong>{' '}
+                        HRA receipts and monthly books are personal bookkeeping aids and not tax or legal advice.
+                      </span>
+                    </li>
+                  </ul>
+
+                  <label className="mt-3 flex min-h-[40px] cursor-pointer items-start gap-2.5 rounded-[10px] border border-[#E2E8F0] bg-white p-2.5">
+                    <input
+                      ref={consentCheckboxRef}
+                      type="checkbox"
+                      checked={consentChecked}
+                      onChange={(e) => {
+                        setConsentChecked(e.target.checked);
+                        if (e.target.checked) {
+                          setConsentError(null);
+                        }
+                      }}
+                      className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-[#94A3B8] accent-[#1D4ED8]"
+                    />
+                    <span className="text-[12px] leading-[1.45] text-[#0F172A]">
+                      I agree to the{' '}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setLegalSheetTab('privacy');
+                        }}
+                        className="font-semibold text-[#1D4ED8] underline hover:text-[#1E40AF] cursor-pointer"
+                      >
+                        Privacy Policy
+                      </button>{' '}
+                      and{' '}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setLegalSheetTab('terms');
+                        }}
+                        className="font-semibold text-[#1D4ED8] underline hover:text-[#1E40AF] cursor-pointer"
+                      >
+                        Terms &amp; Disclaimers
+                      </button>
+                      , and consent to storing my landlord portfolio data in Asset Track Cloud.
+                    </span>
+                  </label>
+                </section>
+              )}
+
+              <FieldError error={consentError ?? authError ?? undefined} />
             </div>
 
-            <div className="space-y-3 pt-2">
+            <div className="space-y-3 pt-1">
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => void onSignInWithGoogle()}
-                className="inline-flex h-[54px] w-full items-center justify-center gap-3 rounded-[12px] border border-[#CBD5E1] bg-white px-5 text-[15px] font-semibold text-[#0F172A] elevation-tier-2 transition-all hover:bg-[#F8F9FB] hover:border-[#94A3B8] active:scale-[0.99] disabled:opacity-70 cursor-pointer"
+                onClick={() => void handleContinueClick()}
+                className={`inline-flex h-[54px] w-full items-center justify-center gap-3 rounded-[12px] border px-5 text-[15px] font-semibold elevation-tier-2 transition-all active:scale-[0.99] disabled:opacity-70 cursor-pointer ${
+                  !hasPreviouslyConsented && !consentChecked
+                    ? 'border-[#CBD5E1] bg-[#F8FAFC] text-[#64748B] hover:border-[#94A3B8]'
+                    : 'border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8F9FB] hover:border-[#94A3B8]'
+                }`}
               >
                 {isBusy ? (
                   <Loader2 className="h-5 w-5 animate-spin text-[#1D4ED8]" />
@@ -269,6 +395,28 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 )}
                 <span>{isBusy ? 'Signing in...' : 'Continue with Google'}</span>
               </button>
+
+              {hasPreviouslyConsented && (
+                <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center text-[11.5px] text-[#64748B]">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#059669]" />
+                  <span>User consent accepted ·</span>
+                  <button
+                    type="button"
+                    onClick={() => setLegalSheetTab('privacy')}
+                    className="font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                  >
+                    Privacy Policy
+                  </button>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => setLegalSheetTab('terms')}
+                    className="font-medium text-[#1D4ED8] hover:underline cursor-pointer"
+                  >
+                    Terms &amp; Disclaimers
+                  </button>
+                </div>
+              )}
 
               <PWAInstallPromptCard onInstalled={onInstalledToast} />
 
@@ -280,6 +428,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
         </main>
       </div>
+
+      <LegalDocumentSheet
+        isOpen={legalSheetTab !== null}
+        activeTab={legalSheetTab ?? 'privacy'}
+        onTabChange={(tab) => setLegalSheetTab(tab)}
+        onClose={() => setLegalSheetTab(null)}
+      />
 
       <Toast toast={toast} onDismiss={onDismissToast} />
     </div>

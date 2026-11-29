@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Cloud,
+  Compass,
   Download,
   FileSpreadsheet,
   FileText,
@@ -57,6 +58,7 @@ interface MoreViewProps {
   onImportBackup: (rawText: string) => Promise<void> | void;
   onRequestResetAppData: () => void;
   onOpenLegalDoc?: (tab: 'privacy' | 'terms') => void;
+  onOpenTour?: () => void;
   onInstalledToast: () => void;
   onToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
 }
@@ -80,6 +82,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
   onImportBackup,
   onRequestResetAppData,
   onOpenLegalDoc,
+  onOpenTour,
   onInstalledToast,
   onToast,
 }) => {
@@ -676,6 +679,31 @@ export const MoreView: React.FC<MoreViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* Application Tour Guide */}
+      {onOpenTour && (
+        <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3">
+          <div className="flex items-center justify-between gap-2 border-b border-[#EDF2F7] pb-3">
+            <div className="flex items-center gap-2">
+              <Compass className="h-4 w-4 text-[#1D4ED8]" />
+              <h2 className="text-[15px] font-semibold text-[#0F172A]">
+                Application Tour Guide
+              </h2>
+            </div>
+          </div>
+          <p className="text-[12px] leading-5 text-[#475569]">
+            Take a quick guided walkthrough of Properties, Tenants, Rent Payments, HRA Receipts, and Monthly Books.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenTour}
+            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] px-4 text-[13px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
+          >
+            <Compass className="h-4 w-4" />
+            <span>Replay App Tour</span>
+          </button>
+        </section>
+      )}
 
       {/* Privacy Policy & Terms */}
       {onOpenLegalDoc && (
