@@ -3,6 +3,7 @@ import {
   Building2,
   Camera,
   ChevronRight,
+  History,
   Images,
   MapPin,
   MessageSquare,
@@ -34,6 +35,8 @@ interface PropertiesViewProps {
   onDeleteProperty: (property: Property) => void;
   onEditUnit: (unit: Unit) => void;
   onDeleteUnit: (unit: Unit) => void;
+  onViewPropertyHistory?: (property: Property) => void;
+  onViewUnitHistory?: (unit: Unit, property?: Property) => void;
   onShareEnquiry?: (property: Property, unit?: Unit | null) => void;
   onQuickAddPropertyPhoto?: (property: Property, file: File) => Promise<void>;
   occupancyFilter?: 'all' | 'occupied' | 'vacant';
@@ -59,6 +62,8 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
   onDeleteProperty,
   onEditUnit,
   onDeleteUnit,
+  onViewPropertyHistory,
+  onViewUnitHistory,
   onShareEnquiry,
   onQuickAddPropertyPhoto,
   occupancyFilter: controlledOccupancyFilter,
@@ -375,6 +380,18 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {onViewPropertyHistory && (
+                        <button
+                          type="button"
+                          onClick={() => onViewPropertyHistory(property)}
+                          aria-label={`View audit history for ${property.name}`}
+                          title="Property Audit History"
+                          className="inline-flex h-9 items-center justify-center gap-1 rounded-[8px] border border-[#E2E8F0] bg-[#F8F9FB] px-2.5 text-[11.5px] font-semibold text-[#0F172A] hover:border-[#BFDBFE] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] transition-colors whitespace-nowrap"
+                        >
+                          <History className="h-3.5 w-3.5 text-[#1D4ED8]" />
+                          <span className="hidden sm:inline">History</span>
+                        </button>
+                      )}
                       {onShareEnquiry && (
                         <button
                           type="button"
@@ -494,6 +511,18 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
                               </span>
                             </div>
                             <div className="flex items-center gap-1">
+                              {onViewUnitHistory && (
+                                <button
+                                  type="button"
+                                  onClick={() => onViewUnitHistory(unit, property)}
+                                  aria-label={`View audit history for unit ${unit.unitCode}`}
+                                  title="Unit Audit History"
+                                  className="inline-flex h-8 items-center justify-center gap-1 rounded-[7px] border border-[#E2E8F0] bg-[#F8F9FB] px-2 text-[11px] font-semibold text-[#0F172A] hover:border-[#BFDBFE] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] transition-colors whitespace-nowrap"
+                                >
+                                  <History className="h-3.5 w-3.5 text-[#1D4ED8]" />
+                                  <span className="hidden sm:inline">History</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => onEditUnit(unit)}

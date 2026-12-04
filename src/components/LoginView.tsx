@@ -132,11 +132,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [consentError, setConsentError] = useState<string | null>(null);
   const [legalSheetTab, setLegalSheetTab] = useState<'privacy' | 'terms' | null>(null);
   const consentCheckboxRef = useRef<HTMLInputElement | null>(null);
+  const clickInFlightRef = useRef(false);
 
   const hasPreviouslyConsented = storedConsent !== null;
 
-  const handleContinueClick = async () => {
-    if (isBusy) return;
+  const handleContinueClick = () => {
+    if (isBusy || clickInFlightRef.current) return;
     if (!hasPreviouslyConsented && !consentChecked) {
       setConsentError(
         'Please review and check the user consent box above before signing in for the first time.'
@@ -145,12 +146,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
       return;
     }
 
+    clickInFlightRef.current = true;
     setConsentError(null);
     const activeConsent = storedConsent ?? saveUserConsentAcceptance();
     if (!storedConsent) {
       setStoredConsent(activeConsent);
     }
-    await onSignInWithGoogle(activeConsent);
+    void onSignInWithGoogle(activeConsent).finally(() => {
+      clickInFlightRef.current = false;
+    });
   };
 
   return (

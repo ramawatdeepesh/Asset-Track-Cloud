@@ -50,17 +50,27 @@ export function buildMonthlyBookkeepingCsv(report: MonthlyBookkeepingReport): st
 
   pushRow(['ASSET TRACK - MONTHLY OFFLINE BOOKKEEPING STATEMENT']);
   pushRow(['Portfolio / Landlord', report.portfolioName]);
+  if (report.gstLegalName) {
+    pushRow(['GST Registered Name', report.gstLegalName]);
+  }
+  if (report.gstin) {
+    pushRow(['Landlord GSTIN', report.gstin]);
+  }
   pushRow(['Statement Period', `${report.monthLabel} (${report.monthIso})`]);
   pushRow(['Scope', report.scopeLabel]);
+  pushRow(['GST Filter', report.gstFilterLabel]);
   pushRow(['Prepared On', formatIndianDate(report.generatedDateIso)]);
   pushRow([]);
 
   pushRow(['1. FINANCIAL SUMMARY (INR)']);
   pushRow(['Metric', 'Amount (INR)', 'Notes']);
   pushRow(['Expected Rent & Billed Dues', report.summary.expectedRentRupees, `${report.summary.occupiedUnits}/${report.summary.totalUnits} units occupied`]);
-  pushRow(['Net Rent & Utility Collected', report.summary.collectedRentRupees, `${report.summary.collectionRatePct}% collection rate (${report.summary.incomeReceiptCount} settled receipts)`]);
+  pushRow(['Net Rent & Utility Collected (With GST)', report.summary.collectedRentRupees, `${report.summary.collectionRatePct}% collection rate (${report.summary.incomeReceiptCount} settled receipts)`]);
+  pushRow(['Collected Income — Without GST', report.summary.collectedWithoutGstRupees, 'Taxable base value before GST']);
+  pushRow(['GST Collected on Rent & Utilities', report.summary.collectedGstRupees, 'Output GST component across settled receipts']);
   pushRow(['Pending Rent Dues', report.summary.pendingDuesRupees, 'Open tenant balances for month']);
-  pushRow(['Operating Expenses & Bills', report.summary.expensesOutflowRupees, `${report.summary.expenseEntryCount} expense entries`]);
+  pushRow(['Operating Expenses & Bills (With GST)', report.summary.expensesOutflowRupees, `${report.summary.expenseEntryCount} expense entries`]);
+  pushRow(['Operating Expenses — Without GST', report.summary.expensesWithoutGstRupees, `Input GST on expenses: INR ${report.summary.expensesGstRupees}`]);
   pushRow(['Net Operating Surplus / (Deficit)', report.summary.netOperatingCashflowRupees, 'Collected Income minus Operating Expenses']);
   pushRow(['Security Deposits Held (Escrow Liability)', report.summary.securityDepositsHeldRupees, 'Tracked separately; NOT included in monthly income']);
   if (report.summary.reversalsCount > 0) {
@@ -150,7 +160,11 @@ export function buildMonthlyBookkeepingCsv(report: MonthlyBookkeepingReport): st
       'Category / Type',
       'Mode',
       'Reference',
-      'Signed Amount (INR)',
+      'GST Status',
+      'GST Rate (%)',
+      'Without GST (INR)',
+      'GST Amount (INR)',
+      'With GST Total (INR)',
       'Notes',
     ]);
     for (const tx of report.transactions) {
@@ -169,6 +183,10 @@ export function buildMonthlyBookkeepingCsv(report: MonthlyBookkeepingReport): st
         tx.categoryLabel,
         tx.mode,
         tx.referenceId,
+        tx.gstApplicable ? 'With GST' : 'Without GST',
+        tx.gstRate,
+        tx.kind === 'reversed_void' ? 0 : tx.signedWithoutGstRupees,
+        tx.kind === 'reversed_void' ? 0 : tx.signedGstRupees,
         tx.kind === 'reversed_void' ? 0 : tx.signedAmountRupees,
         tx.notes,
       ]);
@@ -254,7 +272,11 @@ export function buildMonthlyBookkeepingPdfDoc(report: MonthlyBookkeepingReport):
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(71, 85, 105);
-  doc.text(`${report.portfolioName}${report.upiId ? ` · UPI: ${report.upiId}` : ''}`, margin, y);
+  doc.text(
+    `${report.portfolioName}${report.gstin ? ` · GSTIN: ${report.gstin}` : ''}${report.upiId ? ` · UPI: ${report.upiId}` : ''}`,
+    margin,
+    y
+  );
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
   doc.text(`${report.monthLabel} (${report.monthIso})`, pageWidth - margin, y, {
@@ -265,7 +287,7 @@ export function buildMonthlyBookkeepingPdfDoc(report: MonthlyBookkeepingReport):
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(100, 116, 139);
-  doc.text(`Scope: ${report.scopeLabel}`, margin, y);
+  doc.text(`Scope: ${report.scopeLabel} · GST: ${report.gstFilterLabel}`, margin, y);
   doc.text(`Prepared ${formatIndianDate(report.generatedDateIso)}`, pageWidth - margin, y, {
     align: 'right',
   });
@@ -575,13 +597,14 @@ export function buildMonthlyBookkeepingPdfDoc(report: MonthlyBookkeepingReport):
       doc.setFillColor(15, 23, 42);
       doc.rect(margin, y, contentWidth, 7.5, 'F');
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.5);
+      doc.setFontSize(7.2);
       doc.setTextColor(255, 255, 255);
-      doc.text('DATE', margin + 3, y + 5);
-      doc.text('UNIT', margin + 27, y + 5);
-      doc.text('PARTY & CATEGORY', margin + 46, y + 5);
-      doc.text('MODE / REF', margin + 114, y + 5);
-      doc.text('AMOUNT', pageWidth - margin - 3, y + 5, { align: 'right' });
+      doc.text('DATE', margin + 2.5, y + 5);
+      doc.text('UNIT', margin + 23, y + 5);
+      doc.text('PARTY & CATEGORY', margin + 40, y + 5);
+      doc.text('WITHOUT GST', margin + 125, y + 5, { align: 'right' });
+      doc.text('GST', margin + 149, y + 5, { align: 'right' });
+      doc.text('WITH GST', pageWidth - margin - 2.5, y + 5, { align: 'right' });
       y += 7.5;
     };
 
@@ -596,36 +619,55 @@ export function buildMonthlyBookkeepingPdfDoc(report: MonthlyBookkeepingReport):
       doc.rect(margin, y, contentWidth, 8.2, 'FD');
 
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.8);
+      doc.setFontSize(7.4);
       doc.setTextColor(71, 85, 105);
-      doc.text(formatIndianDate(tx.date), margin + 3, y + 5.4);
+      doc.text(formatIndianDate(tx.date), margin + 2.5, y + 5.4);
 
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(15, 23, 42);
-      doc.text(doc.splitTextToSize(tx.unitCode, 17)[0] ?? tx.unitCode, margin + 27, y + 5.4);
+      doc.text(doc.splitTextToSize(tx.unitCode, 15)[0] ?? tx.unitCode, margin + 23, y + 5.4);
 
       doc.setFont('helvetica', 'normal');
-      const partyDesc = `${tx.partyName} · ${tx.categoryLabel}`;
-      doc.text(doc.splitTextToSize(partyDesc, 64)[0] ?? partyDesc, margin + 46, y + 5.4);
+      const partyDesc = `${tx.partyName} · ${tx.categoryLabel} (${tx.mode})`;
+      doc.text(doc.splitTextToSize(partyDesc, 62)[0] ?? partyDesc, margin + 40, y + 5.4);
 
-      const modeRef = `${tx.mode}${tx.referenceId && tx.referenceId !== '—' ? ` · ${tx.referenceId}` : ''}`;
-      doc.setTextColor(100, 116, 139);
-      doc.text(doc.splitTextToSize(modeRef, 40)[0] ?? modeRef, margin + 114, y + 5.4);
-
-      doc.setFont('helvetica', 'bold');
       if (tx.kind === 'reversed_void') {
+        doc.setFont('helvetica', 'bold');
         doc.setTextColor(100, 116, 139);
-        doc.text('VOIDED', pageWidth - margin - 3, y + 5.4, { align: 'right' });
-      } else if (tx.kind === 'income') {
-        doc.setTextColor(6, 95, 70);
-        doc.text(pdfRupees(tx.signedAmountRupees, { showPlus: true }), pageWidth - margin - 3, y + 5.4, {
-          align: 'right',
-        });
+        doc.text('—', margin + 125, y + 5.4, { align: 'right' });
+        doc.text('—', margin + 149, y + 5.4, { align: 'right' });
+        doc.text('VOIDED', pageWidth - margin - 2.5, y + 5.4, { align: 'right' });
       } else {
-        doc.setTextColor(185, 28, 28);
-        doc.text(pdfRupees(tx.signedAmountRupees), pageWidth - margin - 3, y + 5.4, {
-          align: 'right',
-        });
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(51, 65, 85);
+        doc.text(
+          pdfRupees(tx.signedWithoutGstRupees, { showPlus: tx.kind === 'income' }),
+          margin + 125,
+          y + 5.4,
+          { align: 'right' }
+        );
+        doc.setTextColor(100, 116, 139);
+        doc.text(
+          tx.gstApplicable ? `${pdfRupees(tx.signedGstRupees)} (${tx.gstRate}%)` : '—',
+          margin + 149,
+          y + 5.4,
+          { align: 'right' }
+        );
+        doc.setFont('helvetica', 'bold');
+        if (tx.kind === 'income') {
+          doc.setTextColor(6, 95, 70);
+          doc.text(
+            pdfRupees(tx.signedAmountRupees, { showPlus: true }),
+            pageWidth - margin - 2.5,
+            y + 5.4,
+            { align: 'right' }
+          );
+        } else {
+          doc.setTextColor(185, 28, 28);
+          doc.text(pdfRupees(tx.signedAmountRupees), pageWidth - margin - 2.5, y + 5.4, {
+            align: 'right',
+          });
+        }
       }
 
       y += 8.2;

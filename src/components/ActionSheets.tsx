@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   FileText,
+  History,
   ImagePlus,
   Info,
   KeyRound,
@@ -80,6 +81,8 @@ function addMonthsIso(iso: string, months: number): string {
   }
 }
 import {
+  GstCalculationMode,
+  GstRateOption,
   LandlordProfile,
   LedgerEntry,
   MediaPhoto,
@@ -102,6 +105,19 @@ import {
   formatIndianPhone,
   formatINR,
 } from '../utils/formatters';
+import {
+  calculateGstBreakdown,
+  entryHasGst,
+  getEntryGstAmount,
+  getEntryWithoutGstAmount,
+  GST_CALCULATION_MODE_OPTIONS,
+  GST_DROPDOWN_OPTIONS,
+  normalizeGstCalculationMode,
+  normalizeGstRate,
+  parseEscalationPercent,
+  sanitizeEscalationInput,
+  splitTaxablePaymentComponents,
+} from '../utils/gst';
 import { BottomSheet } from './BottomSheet';
 import { IndianCurrencyInput, IndianPhoneInput } from './IndianInputs';
 import { FieldError } from './StateViews';
@@ -131,12 +147,15 @@ interface RecordPaymentSheetProps {
   obligations?: RentObligation[];
   existingEntries?: LedgerEntry[];
   initialUnit: Unit | null;
+  defaultGstRate?: GstRateOption;
   referenceDateIso?: string;
   onSubmit: (payload: {
     unitId: string;
     obligationId?: string;
     rentAmount: number;
     utilityAmount: number;
+    gstRate: GstRateOption;
+    gstMode: GstCalculationMode;
     mode: PaymentMode;
     referenceId: string;
     notes: string;
@@ -161,6 +180,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
   obligations = [],
   existingEntries = [],
   initialUnit,
+  defaultGstRate = 0,
   referenceDateIso,
   onSubmit,
 }) => {
@@ -194,6 +214,8 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
   const [selectedUnitId, setSelectedUnitId] = useState<string>(defaultUnit?.id ?? '');
   const [rentAmount, setRentAmount] = useState<number>(defaultUnit?.monthlyRent ?? 0);
   const [utilityAmount, setUtilityAmount] = useState<number>(defaultUnit?.utilityPending ?? 0);
+  const [gstRate, setGstRate] = useState<GstRateOption>(normalizeGstRate(defaultGstRate));
+  const [gstMode, setGstMode] = useState<GstCalculationMode>('exclusive');
   const [mode, setMode] = useState<PaymentMode>('UPI');
   const [referenceId, setReferenceId] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
@@ -211,30 +233,56 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
 
   const targetCycle = /^\d{4}-\d{2}/.test(date) ? date.slice(0, 7) : effectiveRefDate.slice(0, 7);
 
+  const resolveUnitGstConfig = (target: Unit | undefined) => {
+    const unitTenant = target?.tenantId
+      ? tenants.find((t) => t.id === target.tenantId)
+      : undefined;
+    const rate: GstRateOption =
+      unitTenant?.gstRate !== undefined
+        ? normalizeGstRate(unitTenant.gstRate)
+        : normalizeGstRate(defaultGstRate);
+    const calcMode: GstCalculationMode = normalizeGstCalculationMode(unitTenant?.gstMode);
+    return { rate, calcMode, unitTenant };
+  };
+
   const applyDefaultsForUnit = (target: Unit | undefined, cycleIso = targetCycle) => {
     if (!target) {
       setSelectedUnitId('');
       setRentAmount(0);
       setUtilityAmount(0);
+      setGstRate(normalizeGstRate(defaultGstRate));
+      setGstMode('exclusive');
       return;
     }
     setSelectedUnitId(target.id);
+    const { rate, calcMode, unitTenant } = resolveUnitGstConfig(target);
+    setGstRate(rate);
+    setGstMode(calcMode);
+
     const obl = findUnitObligation(target.id, cycleIso);
+    let baseRent = 0;
+    let baseUtil = 0;
     if (obl && obl.balance > 0) {
-      const utilBal = Math.min(target.utilityPending, obl.balance);
-      setRentAmount(Math.max(0, obl.balance - utilBal));
-      setUtilityAmount(utilBal);
+      baseUtil = Math.min(target.utilityPending, obl.balance);
+      baseRent = Math.max(0, obl.balance - baseUtil);
     } else {
-      const unitTenant = target.tenantId
-        ? tenants.find((t) => t.id === target.tenantId)
-        : undefined;
       const proratedRent = calculateProratedRentForMoveIn({
         monthlyRentRupees: target.monthlyRent,
         billingCycle: cycleIso,
         leaseStartIso: unitTenant?.leaseStart,
       }).effectiveRentRupees;
-      setRentAmount(proratedRent + (target.monthlyMaintenance || 0));
-      setUtilityAmount(target.utilityPending);
+      baseRent = proratedRent + (target.monthlyMaintenance || 0);
+      baseUtil = target.utilityPending;
+    }
+
+    if (calcMode === 'inclusive' && rate > 0) {
+      const grossUtil = calculateGstBreakdown(baseUtil, rate, 'exclusive').totalWithGst;
+      const grossTotal = calculateGstBreakdown(baseRent + baseUtil, rate, 'exclusive').totalWithGst;
+      setRentAmount(Math.max(0, grossTotal - grossUtil));
+      setUtilityAmount(grossUtil);
+    } else {
+      setRentAmount(baseRent);
+      setUtilityAmount(baseUtil);
     }
   };
 
@@ -264,7 +312,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     setReceiptFile(null);
     setIsSubmitting(false);
     setErrors({});
-  }, [isOpen, initialUnit, occupiedUnits, effectiveRefDate]);
+  }, [isOpen, initialUnit, occupiedUnits, effectiveRefDate, defaultGstRate]);
 
   const handleUnitChange = (newId: string) => {
     const u = units.find((item) => item.id === newId);
@@ -282,6 +330,17 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     : undefined;
 
   const totalPaymentAmount = Math.max(0, rentAmount) + Math.max(0, utilityAmount);
+  const paymentSplit = useMemo(
+    () =>
+      splitTaxablePaymentComponents({
+        rentInput: rentAmount,
+        utilityInput: utilityAmount,
+        gstRate,
+        gstMode,
+      }),
+    [rentAmount, utilityAmount, gstRate, gstMode]
+  );
+  const gstBreakdown = paymentSplit.breakdown;
 
   const obligationDue = activeObligation
     ? activeObligation.amountDue
@@ -294,7 +353,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     : selectedUnit?.status === 'paid'
       ? 0
       : obligationDue;
-  const projectedReceived = previouslyReceived + totalPaymentAmount;
+  const projectedReceived = previouslyReceived + gstBreakdown.baseAmountWithoutGst;
   const projectedBalance = Math.max(0, obligationDue - projectedReceived);
   const projectedOverpayment = Math.max(0, projectedReceived - obligationDue);
 
@@ -306,7 +365,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
       submissionId,
       unitId: selectedUnitId,
       obligationId: activeObligation?.id,
-      amountRupees: totalPaymentAmount,
+      amountRupees: gstBreakdown.totalWithGst,
       mode,
       paidOnDate: date,
       referenceId,
@@ -317,6 +376,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     selectedUnitId,
     activeObligation?.id,
     totalPaymentAmount,
+    gstBreakdown.totalWithGst,
     mode,
     date,
     referenceId,
@@ -377,6 +437,8 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
         obligationId: activeObligation?.id,
         rentAmount: Math.max(0, rentAmount),
         utilityAmount: Math.max(0, utilityAmount),
+        gstRate,
+        gstMode,
         mode,
         referenceId: referenceId.trim(),
         notes: notes.trim(),
@@ -421,7 +483,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
             disabled={isSubmitting || !selectedUnitId || duplicateCheck.shouldBlock}
             className="h-12 flex-1 rounded-[8px] bg-[#1D4ED8] px-4 text-[14px] font-semibold text-white hover:bg-[#1E40AF] disabled:bg-[#F1F4F8] disabled:text-[#94A3B8] transition-colors"
           >
-            {isSubmitting ? 'Saving...' : `Record ${formatINR(totalPaymentAmount)}`}
+            {isSubmitting ? 'Saving...' : `Record ${formatINR(gstBreakdown.totalWithGst)}`}
           </button>
         </div>
       }
@@ -498,15 +560,31 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
                   type="button"
                   onClick={() => {
                     const utilBal = Math.min(selectedUnit.utilityPending, currentBalance);
-                    setRentAmount(Math.max(0, currentBalance - utilBal));
-                    setUtilityAmount(utilBal);
+                    const rentBal = Math.max(0, currentBalance - utilBal);
+                    if (gstMode === 'inclusive' && gstRate > 0) {
+                      const grossUtil = calculateGstBreakdown(utilBal, gstRate, 'exclusive').totalWithGst;
+                      const grossTotal = calculateGstBreakdown(currentBalance, gstRate, 'exclusive').totalWithGst;
+                      setRentAmount(Math.max(0, grossTotal - grossUtil));
+                      setUtilityAmount(grossUtil);
+                    } else {
+                      setRentAmount(rentBal);
+                      setUtilityAmount(utilBal);
+                    }
                     setDuplicateAcknowledged(false);
                     setErrors((prev) => ({ ...prev, amount: undefined }));
                   }}
                   className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 text-[11px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
                 >
                   <CheckCircle2 className="h-3 w-3" />
-                  <span>Fill Full Balance ({formatINR(currentBalance)})</span>
+                  <span>
+                    Fill Full Balance (
+                    {formatINR(
+                      gstMode === 'inclusive' && gstRate > 0
+                        ? calculateGstBreakdown(currentBalance, gstRate, 'exclusive').totalWithGst
+                        : currentBalance
+                    )}
+                    )
+                  </span>
                 </button>
               )}
             </div>
@@ -516,7 +594,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
         <div className="grid grid-cols-2 gap-3">
           <IndianCurrencyInput
             id="pay-rent"
-            label="Rent Component"
+            label={gstRate > 0 && gstMode === 'inclusive' ? 'Rent (Incl. GST)' : 'Rent (Excl. GST)'}
             value={rentAmount}
             onChange={(val) => {
               setRentAmount(val);
@@ -527,7 +605,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
           />
           <IndianCurrencyInput
             id="pay-utility"
-            label="Utility Share"
+            label={gstRate > 0 && gstMode === 'inclusive' ? 'Utility (Incl. GST)' : 'Utility (Excl. GST)'}
             value={utilityAmount}
             onChange={(val) => {
               setUtilityAmount(val);
@@ -537,6 +615,94 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
           />
         </div>
         <FieldError error={errors.amount} />
+
+        {/* GST Rate Dropdown, Inclusive/Exclusive Mode & Live Breakdown */}
+        <div className="space-y-2.5">
+          <div>
+            <label htmlFor="pay-gst-rate" className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]">
+              GST Applicable
+            </label>
+            <select
+              id="pay-gst-rate"
+              value={gstRate}
+              onChange={(e) => {
+                setGstRate(normalizeGstRate(e.target.value));
+                setDuplicateAcknowledged(false);
+              }}
+              className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[14px] font-medium text-[#0F172A]"
+            >
+              {GST_DROPDOWN_OPTIONS.map((opt) => (
+                <option key={opt.rate} value={opt.rate}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {gstRate > 0 && (
+            <div>
+              <label className="mb-1.5 block text-[12px] font-semibold text-[#0F172A]">
+                Amount Calculation Mode
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {GST_CALCULATION_MODE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      setGstMode(opt.value);
+                      setDuplicateAcknowledged(false);
+                    }}
+                    className={`rounded-[8px] border px-3 py-2 text-left transition-colors ${
+                      gstMode === opt.value
+                        ? 'border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]'
+                        : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8F9FB]'
+                    }`}
+                  >
+                    <div className="text-[12.5px] font-semibold">{opt.label}</div>
+                    <div className="text-[10.5px] opacity-80">{opt.hint}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {totalPaymentAmount > 0 && (
+            <div className="rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB] p-3 text-[12px] tabular-nums space-y-2">
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    Without GST
+                  </div>
+                  <div className="mt-0.5 font-bold text-[#0F172A]">
+                    {formatINR(gstBreakdown.baseAmountWithoutGst)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    GST ({gstBreakdown.gstRate}%)
+                  </div>
+                  <div className="mt-0.5 font-bold text-[#1D4ED8]">
+                    {formatINR(gstBreakdown.gstAmount)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    With GST Total
+                  </div>
+                  <div className="mt-0.5 font-bold text-[#059669]">
+                    {formatINR(gstBreakdown.totalWithGst)}
+                  </div>
+                </div>
+              </div>
+              {gstBreakdown.gstApplicable && (
+                <div className="border-t border-[#E2E8F0] pt-1.5 text-[11px] text-[#64748B]">
+                  CGST ({gstBreakdown.gstRate / 2}%): {formatINR(gstBreakdown.cgstAmount)} · SGST ({gstBreakdown.gstRate / 2}%): {formatINR(gstBreakdown.sgstAmount)}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Live Partial / Paid / Overpayment Projection */}
         {totalPaymentAmount > 0 && (
@@ -1093,6 +1259,13 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
   const isVoidedReceipt = !isReversalEntry && !isExpenseEntry && entry.receiptStatus === 'reversed';
   const isVoidOrReversal = isReversalEntry || isVoidedReceipt;
 
+  const hasGst = entryHasGst(entry);
+  const gstAmountAbs = Math.abs(getEntryGstAmount(entry));
+  const withoutGstAbs = Math.abs(getEntryWithoutGstAmount(entry));
+  const gstRateVal = entry.gstRate ?? 0;
+  const cgstAmount = Math.round(gstAmountAbs / 2);
+  const sgstAmount = gstAmountAbs - cgstAmount;
+
   const tenantPan =
     !isExpenseEntry && tenant?.panNumber && tenant.panNumber !== 'RESTRICTED'
       ? tenant.panNumber
@@ -1101,17 +1274,33 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
     !isExpenseEntry && landlordProfile.pan && landlordProfile.pan.trim()
       ? landlordProfile.pan.trim().toUpperCase()
       : '';
+  const landlordGstin =
+    landlordProfile.gstin && landlordProfile.gstin.trim()
+      ? landlordProfile.gstin.trim().toUpperCase()
+      : '';
+  const landlordTradeName =
+    landlordProfile.gstLegalName && landlordProfile.gstLegalName.trim()
+      ? landlordProfile.gstLegalName.trim()
+      : '';
+
+  const gstSummaryLines = hasGst
+    ? [
+        `Taxable Value (Without GST): ${formatINR(withoutGstAbs)}`,
+        `CGST @ ${gstRateVal / 2}%: ${formatINR(cgstAmount)} | SGST @ ${gstRateVal / 2}%: ${formatINR(sgstAmount)}`,
+      ]
+    : [];
 
   const receiptText = isExpenseEntry
     ? [
         'PROPERTY EXPENSE VOUCHER',
         `Voucher Ref: ${entry.referenceId || entry.id}`,
         `Date: ${formatIndianDate(entry.date)}`,
-        `Paid By: ${landlordProfile.name}`,
+        `Paid By: ${landlordProfile.name}${landlordGstin ? ` (GSTIN: ${landlordGstin})` : ''}`,
         `Paid To: ${entry.tenantName}`,
         `Premises: ${unit?.title ?? ''}, ${property?.address ?? ''}`,
         ...lineItems.map((item) => `- ${item.label}: ${formatINR(item.amount)}`),
-        `Total Paid: ${formatINR(entry.totalAmount)} (${amountInWords}) via ${entry.mode}`,
+        ...gstSummaryLines,
+        `Total Paid${hasGst ? ' (With GST)' : ''}: ${formatINR(entry.totalAmount)} (${amountInWords}) via ${entry.mode}`,
       ].join('\n')
     : [
         isVoidOrReversal
@@ -1120,11 +1309,12 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
         `Receipt Ref: ${entry.referenceId || entry.id}`,
         `Settlement Date: ${formatIndianDate(entry.date)}`,
         `Billing Cycle: ${entry.billingCycle}`,
-        `Issued By: ${landlordProfile.name}${landlordPan ? ` (PAN: ${landlordPan})` : ''}`,
+        `Issued By: ${landlordTradeName || landlordProfile.name}${landlordPan ? ` (PAN: ${landlordPan})` : ''}${landlordGstin ? ` (GSTIN: ${landlordGstin})` : ''}`,
         `Received From: ${entry.tenantName}${tenantPan ? ` (PAN: ${tenantPan})` : ''}`,
         `Premises: ${unit?.title ?? ''}, ${property?.address ?? ''}`,
         ...lineItems.map((item) => `- ${item.label}: ${formatINR(item.amount)}`),
-        `Total Paid: ${formatINR(entry.totalAmount)} (${amountInWords}) via ${entry.mode}`,
+        ...gstSummaryLines,
+        `Total Paid${hasGst ? ' (With GST)' : ''}: ${formatINR(entry.totalAmount)} (${amountInWords}) via ${entry.mode}`,
       ].join('\n');
 
   const whatsappReceiptUrl =
@@ -1306,9 +1496,19 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
                 {isExpenseEntry ? 'Paid By (Landlord)' : 'Issued By (Landlord)'}
               </div>
               <div className="mt-1 font-bold text-[#0F172A]">{landlordProfile.name}</div>
+              {landlordTradeName && landlordTradeName !== landlordProfile.name && (
+                <div className="text-[12px] font-medium text-[#334155]">
+                  Trade Name: {landlordTradeName}
+                </div>
+              )}
               {landlordPan && (
                 <div className="mt-1 text-[12px] text-[#475569] tabular-nums">
                   Landlord PAN: {landlordPan}
+                </div>
+              )}
+              {landlordGstin && (
+                <div className="text-[12px] font-medium text-[#1D4ED8] tabular-nums">
+                  GSTIN: {landlordGstin}
                 </div>
               )}
               {landlordProfile.upiId && (
@@ -1380,6 +1580,37 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
                     </td>
                   </tr>
                 ))}
+                {hasGst && (
+                  <>
+                    <tr className="bg-[#F8FAFC]">
+                      <td className="py-2 pl-3 pr-2 font-semibold text-[#334155]">
+                        Taxable Value (Without GST)
+                      </td>
+                      <td className="py-2 px-2 text-[11px] text-[#64748B]">Subtotal</td>
+                      <td className="py-2 pl-2 pr-3 text-right font-semibold text-[#334155] tabular-nums whitespace-nowrap">
+                        {formatINR(withoutGstAbs)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2 pl-3 pr-2 text-[#475569]">
+                        CGST @ {gstRateVal / 2}%
+                      </td>
+                      <td className="py-2 px-2 text-[11px] text-[#64748B]">Central GST</td>
+                      <td className="py-2 pl-2 pr-3 text-right font-medium text-[#0F172A] tabular-nums whitespace-nowrap">
+                        {formatINR(cgstAmount)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2 pl-3 pr-2 text-[#475569]">
+                        SGST @ {gstRateVal / 2}%
+                      </td>
+                      <td className="py-2 px-2 text-[11px] text-[#64748B]">State GST</td>
+                      <td className="py-2 pl-2 pr-3 text-right font-medium text-[#0F172A] tabular-nums whitespace-nowrap">
+                        {formatINR(sgstAmount)}
+                      </td>
+                    </tr>
+                  </>
+                )}
               </tbody>
               <tfoot>
                 <tr
@@ -1393,8 +1624,8 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
                       : isVoidedReceipt
                         ? `Voided Amount (${entry.mode})`
                         : isExpenseEntry
-                          ? `Total Expense Paid (${entry.mode})`
-                          : `Total Settled (${entry.mode})`}
+                          ? `Total Expense Paid${hasGst ? ' (With GST)' : ''} (${entry.mode})`
+                          : `Total Settled${hasGst ? ' (With GST)' : ''} (${entry.mode})`}
                   </td>
                   <td
                     className={`py-3 pl-2 pr-3 text-right text-[15px] font-bold tabular-nums whitespace-nowrap ${
@@ -1464,6 +1695,7 @@ interface UnitDetailSheetProps {
   onQuickDial: (tenant: Tenant) => void;
   onEditUnit?: (unit: Unit) => void;
   onDeleteUnit?: (unit: Unit) => void;
+  onViewUnitHistory?: (unit: Unit, property?: Property | null) => void;
   onMoveOutTenant?: (tenant: Tenant, unit: Unit) => void;
   onOpenTenantDoc?: (docId: string, fileName?: string) => void;
   loadTenantDoc?: (docId: string) => Promise<LocalReceiptDocument | null>;
@@ -1473,6 +1705,7 @@ interface UnitDetailSheetProps {
     items: Array<{ file: File; caption?: string }>
   ) => Promise<void>;
   onDeletePhoto?: (photo: MediaPhoto) => Promise<void>;
+  defaultGstRate?: GstRateOption;
   privacyMode?: boolean;
 }
 
@@ -1500,12 +1733,14 @@ export const UnitDetailSheet: React.FC<UnitDetailSheetProps> = ({
   onQuickDial,
   onEditUnit,
   onDeleteUnit,
+  onViewUnitHistory,
   onMoveOutTenant,
   onOpenTenantDoc,
   loadTenantDoc = getLocalReceiptDocument,
   onShareEnquiry,
   onAddUnitPhotos,
   onDeletePhoto,
+  defaultGstRate = 0,
   privacyMode = false,
 }) => {
   const [agreementDoc, setAgreementDoc] = useState<LocalReceiptDocument | null>(null);
@@ -1685,8 +1920,21 @@ export const UnitDetailSheet: React.FC<UnitDetailSheetProps> = ({
               </>
             )}
           </div>
-          {(onEditUnit || onDeleteUnit || (tenant && onMoveOutTenant) || (tenant && property && onShareEnquiry)) && (
+          {(onViewUnitHistory || onEditUnit || onDeleteUnit || (tenant && onMoveOutTenant) || (tenant && property && onShareEnquiry)) && (
             <div className="flex flex-wrap items-center gap-2">
+              {onViewUnitHistory && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onViewUnitHistory(unit, property);
+                  }}
+                  className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-[#F8F9FB] px-3 text-[12px] font-semibold text-[#0F172A] hover:border-[#BFDBFE] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] transition-colors whitespace-nowrap"
+                >
+                  <History className="h-3.5 w-3.5 text-[#1D4ED8]" />
+                  <span>History</span>
+                </button>
+              )}
               {tenant && property && onShareEnquiry && (
                 <button
                   type="button"
@@ -1746,19 +1994,61 @@ export const UnitDetailSheet: React.FC<UnitDetailSheetProps> = ({
     >
       <div className="space-y-5">
         {/* Status & Core Numbers */}
-        <div className="flex items-center justify-between border-b border-[#EDF2F7] pb-4">
-          <div>
-            <div className="text-[12px] font-medium text-[#475569]">Monthly Rent</div>
-            <div className="mt-0.5 text-[24px] font-bold text-[#0F172A] tabular-nums">
-              {formatDisplayINR(unit.monthlyRent, privacyMode)}
+        <div className="border-b border-[#EDF2F7] pb-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-[12px] font-medium text-[#475569]">Monthly Rent (Without GST)</div>
+              <div className="mt-0.5 text-[24px] font-bold text-[#0F172A] tabular-nums">
+                {formatDisplayINR(unit.monthlyRent, privacyMode)}
+              </div>
             </div>
+            <StatusBadge
+              status={unit.status}
+              dueInDays={unit.dueInDays}
+              overdueDays={unit.overdueDays}
+              vacantDays={unit.vacantDays}
+            />
           </div>
-          <StatusBadge
-            status={unit.status}
-            dueInDays={unit.dueInDays}
-            overdueDays={unit.overdueDays}
-            vacantDays={unit.vacantDays}
-          />
+          {(() => {
+            const effectiveRate =
+              tenant?.gstRate !== undefined
+                ? normalizeGstRate(tenant.gstRate)
+                : normalizeGstRate(defaultGstRate);
+            if (effectiveRate <= 0 || unit.monthlyRent <= 0) return null;
+            const unitRentGst = calculateGstBreakdown(unit.monthlyRent, effectiveRate, 'exclusive');
+            const modeLabel =
+              normalizeGstCalculationMode(tenant?.gstMode) === 'inclusive'
+                ? 'Incl. GST'
+                : 'Excl. GST';
+            return (
+              <div className="rounded-[10px] border border-[#DBEAFE] bg-[#EFF6FF]/60 p-2.5 text-[11.5px] tabular-nums">
+                <div className="flex items-center justify-between text-[10.5px] font-semibold text-[#1E40AF]">
+                  <span>Monthly Rent GST Calculation</span>
+                  <span>GST {unitRentGst.gstRate}% · {modeLabel}</span>
+                </div>
+                <div className="mt-1.5 grid grid-cols-3 gap-2">
+                  <div>
+                    <div className="text-[10px] text-[#475569]">Without GST</div>
+                    <div className="font-bold text-[#0F172A]">
+                      {formatDisplayINR(unitRentGst.baseAmountWithoutGst, privacyMode)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[#475569]">GST ({unitRentGst.gstRate}%)</div>
+                    <div className="font-bold text-[#1D4ED8]">
+                      {formatDisplayINR(unitRentGst.gstAmount, privacyMode)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[#475569]">With GST Total</div>
+                    <div className="font-bold text-[#059669]">
+                      {formatDisplayINR(unitRentGst.totalWithGst, privacyMode)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Active Cycle Obligation */}
@@ -2908,6 +3198,7 @@ interface AddExpenseSheetProps {
   isOpen: boolean;
   onClose: () => void;
   units: Unit[];
+  defaultGstRate?: GstRateOption;
   onSubmit: (payload: {
     unitId: string;
     entryType: 'Utility Bill' | 'Maintenance Expense';
@@ -2915,6 +3206,8 @@ interface AddExpenseSheetProps {
     vendorCategory: string;
     vendorCategoryComments: string;
     amount: number;
+    gstRate: GstRateOption;
+    gstMode: GstCalculationMode;
     mode: PaymentMode;
     notes: string;
   }) => Promise<void> | void;
@@ -2924,6 +3217,7 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
   isOpen,
   onClose,
   units,
+  defaultGstRate = 0,
   onSubmit,
 }) => {
   const [unitId, setUnitId] = useState(units[0]?.id ?? '');
@@ -2932,6 +3226,8 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
   const [vendorCategoryComments, setVendorCategoryComments] = useState('');
   const [payee, setPayee] = useState('');
   const [amount, setAmount] = useState(0);
+  const [gstRate, setGstRate] = useState<GstRateOption>(normalizeGstRate(defaultGstRate));
+  const [gstMode, setGstMode] = useState<GstCalculationMode>('exclusive');
   const [mode, setMode] = useState<PaymentMode>('UPI');
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -2956,11 +3252,18 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
     setVendorCategoryComments('');
     setPayee('');
     setAmount(0);
+    setGstRate(normalizeGstRate(defaultGstRate));
+    setGstMode('exclusive');
     setNotes('');
     setMode('UPI');
     setIsSubmitting(false);
     setErrors({});
-  }, [isOpen, units]);
+  }, [isOpen, units, defaultGstRate]);
+
+  const expenseGstBreakdown = useMemo(
+    () => calculateGstBreakdown(amount, gstRate, gstMode),
+    [amount, gstRate, gstMode]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2988,6 +3291,8 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
         vendorCategoryComments:
           vendorCategory === 'Other' ? vendorCategoryComments.trim() : '',
         amount,
+        gstRate,
+        gstMode,
         mode,
         notes: notes.trim(),
       });
@@ -3020,7 +3325,11 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
             disabled={isSubmitting || !unitId}
             className="h-12 flex-1 rounded-[8px] bg-[#1D4ED8] px-4 text-[14px] font-semibold text-white hover:bg-[#1E40AF] disabled:bg-[#F1F4F8] disabled:text-[#94A3B8]"
           >
-            {isSubmitting ? 'Saving...' : 'Save Entry'}
+            {isSubmitting
+              ? 'Saving...'
+              : amount > 0
+                ? `Save ${formatINR(expenseGstBreakdown.totalWithGst)}`
+                : 'Save Entry'}
           </button>
         </div>
       }
@@ -3156,7 +3465,11 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
 
         <IndianCurrencyInput
           id="exp-amount"
-          label="Amount"
+          label={
+            gstRate > 0 && gstMode === 'inclusive'
+              ? 'Bill Amount (Including GST)'
+              : 'Base Amount (Excluding GST)'
+          }
           value={amount}
           onChange={(val) => {
             setAmount(val);
@@ -3165,6 +3478,80 @@ export const AddExpenseSheet: React.FC<AddExpenseSheetProps> = ({
           required
           error={errors.amount}
         />
+
+        <div className="space-y-2.5">
+          <div>
+            <label htmlFor="exp-gst-rate" className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]">
+              GST Applicable
+            </label>
+            <select
+              id="exp-gst-rate"
+              value={gstRate}
+              onChange={(e) => setGstRate(normalizeGstRate(e.target.value))}
+              className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[14px] font-medium text-[#0F172A]"
+            >
+              {GST_DROPDOWN_OPTIONS.map((opt) => (
+                <option key={opt.rate} value={opt.rate}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {gstRate > 0 && (
+            <div>
+              <label className="mb-1.5 block text-[12px] font-semibold text-[#0F172A]">
+                Amount Calculation Mode
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {GST_CALCULATION_MODE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setGstMode(opt.value)}
+                    className={`rounded-[8px] border px-3 py-2 text-left transition-colors ${
+                      gstMode === opt.value
+                        ? 'border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]'
+                        : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8F9FB]'
+                    }`}
+                  >
+                    <div className="text-[12.5px] font-semibold">{opt.label}</div>
+                    <div className="text-[10.5px] opacity-80">{opt.hint}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {amount > 0 && (
+            <div className="grid grid-cols-3 gap-2 rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB] p-3 text-[12px] tabular-nums">
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                  Without GST
+                </div>
+                <div className="mt-0.5 font-bold text-[#0F172A]">
+                  {formatINR(expenseGstBreakdown.baseAmountWithoutGst)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                  GST ({expenseGstBreakdown.gstRate}%)
+                </div>
+                <div className="mt-0.5 font-bold text-[#1D4ED8]">
+                  {formatINR(expenseGstBreakdown.gstAmount)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                  With GST Total
+                </div>
+                <div className="mt-0.5 font-bold text-[#DC2626]">
+                  {formatINR(expenseGstBreakdown.totalWithGst)}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="grid grid-cols-2 gap-3">
           <div>
@@ -3213,6 +3600,7 @@ interface OnboardTenantSheetProps {
   onClose: () => void;
   units: Unit[];
   initialUnit: Unit | null;
+  defaultGstRate?: GstRateOption;
   onSubmit: (payload: {
     name: string;
     phone: string;
@@ -3225,6 +3613,8 @@ interface OnboardTenantSheetProps {
     leaseStart: string;
     leaseEnd: string;
     escalationPercent: number;
+    gstRate: GstRateOption;
+    gstMode: GstCalculationMode;
     agreementFile?: File;
     idProofFile?: File;
   }) => Promise<void> | void;
@@ -3235,6 +3625,7 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
   onClose,
   units,
   initialUnit,
+  defaultGstRate = 0,
   onSubmit,
 }) => {
   const vacantFirst = useMemo(
@@ -3254,10 +3645,12 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
   const [occupation, setOccupation] = useState('');
   const [unitId, setUnitId] = useState(defaultUnit?.id ?? '');
   const [monthlyRent, setMonthlyRent] = useState(defaultUnit?.monthlyRent ?? 0);
+  const [gstRate, setGstRate] = useState<GstRateOption>(normalizeGstRate(defaultGstRate));
+  const [gstMode, setGstMode] = useState<GstCalculationMode>('exclusive');
   const [securityDeposit, setSecurityDeposit] = useState((defaultUnit?.monthlyRent ?? 0) * 6);
   const [leaseStart, setLeaseStart] = useState(todayIst);
   const [leaseEnd, setLeaseEnd] = useState(addMonthsIso(todayIst, 11));
-  const [escalationPercent, setEscalationPercent] = useState(5);
+  const [escalationInput, setEscalationInput] = useState('5');
   const [agreementFile, setAgreementFile] = useState<File | null>(null);
   const [idProofFile, setIdProofFile] = useState<File | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -3298,14 +3691,16 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
     setEmail('');
     setPanNumber('');
     setOccupation('');
+    setGstRate(normalizeGstRate(defaultGstRate));
+    setGstMode('exclusive');
     setLeaseStart(today);
     setLeaseEnd(addMonthsIso(today, 11));
-    setEscalationPercent(5);
+    setEscalationInput('5');
     setAgreementFile(null);
     setIdProofFile(null);
     setIsSubmitting(false);
     setErrors({});
-  }, [isOpen, initialUnit, vacantFirst]);
+  }, [isOpen, initialUnit, vacantFirst, defaultGstRate]);
 
   const handleUnitSelect = (id: string) => {
     setUnitId(id);
@@ -3316,16 +3711,25 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
     }
   };
 
+  const rentGstBreakdown = useMemo(
+    () => calculateGstBreakdown(monthlyRent, gstRate, gstMode),
+    [monthlyRent, gstRate, gstMode]
+  );
+
   const prorationPreview = useMemo(() => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(leaseStart) || monthlyRent <= 0) return null;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(leaseStart) || rentGstBreakdown.baseAmountWithoutGst <= 0) {
+      return null;
+    }
     const cycle = leaseStart.slice(0, 7);
     const res = calculateProratedRentForMoveIn({
-      monthlyRentRupees: monthlyRent,
+      monthlyRentRupees: rentGstBreakdown.baseAmountWithoutGst,
       billingCycle: cycle,
       leaseStartIso: leaseStart,
     });
-    return res.isProrated ? { ...res, cycle } : null;
-  }, [leaseStart, monthlyRent]);
+    if (!res.isProrated) return null;
+    const proratedGst = calculateGstBreakdown(res.effectiveRentRupees, gstRate, 'exclusive');
+    return { ...res, cycle, proratedGst };
+  }, [leaseStart, rentGstBreakdown.baseAmountWithoutGst, gstRate]);
 
   const handleDocPick = (
     file: File | null,
@@ -3401,11 +3805,13 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
         panNumber: cleanPan,
         occupation: occupation.trim() || 'Resident',
         unitId,
-        monthlyRent,
+        monthlyRent: rentGstBreakdown.baseAmountWithoutGst,
         securityDeposit,
         leaseStart,
         leaseEnd,
-        escalationPercent,
+        escalationPercent: parseEscalationPercent(escalationInput, 100),
+        gstRate,
+        gstMode,
         agreementFile: agreementFile ?? undefined,
         idProofFile: idProofFile ?? undefined,
       });
@@ -3584,7 +3990,11 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
 
         <IndianCurrencyInput
           id="ten-rent"
-          label="Agreed Monthly Rent"
+          label={
+            gstRate > 0 && gstMode === 'inclusive'
+              ? 'Agreed Monthly Rent (Including GST)'
+              : 'Agreed Monthly Rent (Excluding GST)'
+          }
           value={monthlyRent}
           onChange={(val) => {
             setMonthlyRent(val);
@@ -3593,6 +4003,88 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
           required
           error={errors.rent}
         />
+
+        {/* Tenant GST Rate & Including/Excluding Mode */}
+        <div className="space-y-2.5">
+          <div>
+            <label htmlFor="ten-gst-rate" className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]">
+              GST Applicable on Rent
+            </label>
+            <select
+              id="ten-gst-rate"
+              value={gstRate}
+              onChange={(e) => setGstRate(normalizeGstRate(e.target.value))}
+              className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[14px] font-medium text-[#0F172A]"
+            >
+              {GST_DROPDOWN_OPTIONS.map((opt) => (
+                <option key={opt.rate} value={opt.rate}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {gstRate > 0 && (
+            <div>
+              <label className="mb-1.5 block text-[12px] font-semibold text-[#0F172A]">
+                Rent GST Calculation Mode
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {GST_CALCULATION_MODE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setGstMode(opt.value)}
+                    className={`rounded-[8px] border px-3 py-2 text-left transition-colors ${
+                      gstMode === opt.value
+                        ? 'border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]'
+                        : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8F9FB]'
+                    }`}
+                  >
+                    <div className="text-[12.5px] font-semibold">{opt.label}</div>
+                    <div className="text-[10.5px] opacity-80">{opt.hint}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {monthlyRent > 0 && (
+            <div className="rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB] p-3 text-[12px] tabular-nums space-y-1.5">
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    Without GST
+                  </div>
+                  <div className="mt-0.5 font-bold text-[#0F172A]">
+                    {formatINR(rentGstBreakdown.baseAmountWithoutGst)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    GST ({rentGstBreakdown.gstRate}%)
+                  </div>
+                  <div className="mt-0.5 font-bold text-[#1D4ED8]">
+                    {formatINR(rentGstBreakdown.gstAmount)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                    With GST Total
+                  </div>
+                  <div className="mt-0.5 font-bold text-[#059669]">
+                    {formatINR(rentGstBreakdown.totalWithGst)}
+                  </div>
+                </div>
+              </div>
+              {rentGstBreakdown.gstApplicable && (
+                <div className="border-t border-[#E2E8F0] pt-1.5 text-[11px] text-[#64748B]">
+                  CGST ({rentGstBreakdown.gstRate / 2}%): {formatINR(rentGstBreakdown.cgstAmount)} · SGST ({rentGstBreakdown.gstRate / 2}%): {formatINR(rentGstBreakdown.sgstAmount)}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         <div>
           <IndianCurrencyInput
@@ -3649,7 +4141,10 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
             <span>
               <strong>Prorated First Month ({formatBillingCycleLabel(prorationPreview.cycle)}):</strong>{' '}
               {prorationPreview.occupiedDays} of {prorationPreview.totalDaysInCycle} days ={' '}
-              <strong>{formatINR(prorationPreview.effectiveRentRupees)}</strong> rent due.
+              <strong>{formatINR(prorationPreview.effectiveRentRupees)}</strong> base rent
+              {prorationPreview.proratedGst.gstApplicable
+                ? ` + ${formatINR(prorationPreview.proratedGst.gstAmount)} GST (${prorationPreview.proratedGst.gstRate}%) = ${formatINR(prorationPreview.proratedGst.totalWithGst)} total.`
+                : ' due.'}
             </span>
           </div>
         )}
@@ -3660,12 +4155,11 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
           </label>
           <input
             id="ten-esc"
-            type="number"
-            min={0}
-            max={20}
-            step={0.5}
-            value={escalationPercent}
-            onChange={(e) => setEscalationPercent(Number(e.target.value))}
+            type="text"
+            inputMode="decimal"
+            value={escalationInput}
+            onChange={(e) => setEscalationInput(sanitizeEscalationInput(e.target.value))}
+            placeholder="e.g. 5 or 10"
             className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[14px] text-[#0F172A] tabular-nums"
           />
         </div>
@@ -4475,6 +4969,7 @@ interface EditTenantSheetProps {
   onClose: () => void;
   tenant: Tenant | null;
   unit: Unit | null;
+  defaultGstRate?: GstRateOption;
   loadPrivateDetails?: (tenantId: string) => Promise<{ panNumber: string; email: string } | null>;
   onOpenTenantDoc?: (docId: string, fileName?: string) => void;
   onSubmit: (payload: {
@@ -4487,8 +4982,11 @@ interface EditTenantSheetProps {
     occupation: string;
     monthlyRent: number;
     securityDeposit: number;
+    leaseStart: string;
     leaseEnd: string;
     escalationPercent: number;
+    gstRate: GstRateOption;
+    gstMode: GstCalculationMode;
     agreementFile?: File;
     idProofFile?: File;
     removeAgreementDoc?: boolean;
@@ -4501,6 +4999,7 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
   onClose,
   tenant,
   unit,
+  defaultGstRate = 0,
   loadPrivateDetails,
   onOpenTenantDoc,
   onSubmit,
@@ -4511,9 +5010,12 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
   const [panNumber, setPanNumber] = useState('');
   const [occupation, setOccupation] = useState('');
   const [monthlyRent, setMonthlyRent] = useState(0);
+  const [gstRate, setGstRate] = useState<GstRateOption>(0);
+  const [gstMode, setGstMode] = useState<GstCalculationMode>('exclusive');
   const [securityDeposit, setSecurityDeposit] = useState(0);
+  const [leaseStart, setLeaseStart] = useState('');
   const [leaseEnd, setLeaseEnd] = useState('');
-  const [escalationPercent, setEscalationPercent] = useState(5);
+  const [escalationInput, setEscalationInput] = useState('5');
   const [agreementFile, setAgreementFile] = useState<File | null>(null);
   const [idProofFile, setIdProofFile] = useState<File | null>(null);
   const [removeAgreementDoc, setRemoveAgreementDoc] = useState(false);
@@ -4525,7 +5027,7 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
     email?: string;
     pan?: string;
     rent?: string;
-    leaseEnd?: string;
+    dates?: string;
     agreement?: string;
     idProof?: string;
   }>({});
@@ -4548,10 +5050,23 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
     setPanNumber(initialPan);
     setEmail(tenant.email || '');
     setOccupation(tenant.occupation || '');
-    setMonthlyRent(unit?.monthlyRent ?? 0);
+    const initRate: GstRateOption =
+      tenant.gstRate !== undefined
+        ? normalizeGstRate(tenant.gstRate)
+        : normalizeGstRate(defaultGstRate);
+    const initMode: GstCalculationMode = normalizeGstCalculationMode(tenant.gstMode);
+    setGstRate(initRate);
+    setGstMode(initMode);
+    const baseUnitRent = unit?.monthlyRent ?? 0;
+    setMonthlyRent(
+      initMode === 'inclusive' && initRate > 0 && baseUnitRent > 0
+        ? calculateGstBreakdown(baseUnitRent, initRate, 'exclusive').totalWithGst
+        : baseUnitRent
+    );
     setSecurityDeposit(unit?.securityDeposit ?? 0);
+    setLeaseStart(tenant.leaseStart || '');
     setLeaseEnd(tenant.leaseEnd || '');
-    setEscalationPercent(tenant.escalationPercent || 5);
+    setEscalationInput(String(tenant.escalationPercent ?? 5));
     setAgreementFile(null);
     setIdProofFile(null);
     setRemoveAgreementDoc(false);
@@ -4570,7 +5085,27 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, tenant, unit, loadPrivateDetails]);
+  }, [isOpen, tenant, unit, defaultGstRate, loadPrivateDetails]);
+
+  const editRentGstBreakdown = useMemo(
+    () => calculateGstBreakdown(monthlyRent, gstRate, gstMode),
+    [monthlyRent, gstRate, gstMode]
+  );
+
+  const editProrationPreview = useMemo(() => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(leaseStart) || editRentGstBreakdown.baseAmountWithoutGst <= 0) {
+      return null;
+    }
+    const cycle = leaseStart.slice(0, 7);
+    const res = calculateProratedRentForMoveIn({
+      monthlyRentRupees: editRentGstBreakdown.baseAmountWithoutGst,
+      billingCycle: cycle,
+      leaseStartIso: leaseStart,
+    });
+    if (!res.isProrated) return null;
+    const proratedGst = calculateGstBreakdown(res.effectiveRentRupees, gstRate, 'exclusive');
+    return { ...res, cycle, proratedGst };
+  }, [leaseStart, editRentGstBreakdown.baseAmountWithoutGst, gstRate]);
 
   if (!tenant) return null;
 
@@ -4627,8 +5162,17 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
     if (unit && monthlyRent <= 0) {
       nextErrors.rent = 'Monthly rent must be greater than ₹0.';
     }
-    if (unit && leaseEnd && !/^\d{4}-\d{2}-\d{2}$/.test(leaseEnd)) {
-      nextErrors.leaseEnd = 'Select a valid lease end date.';
+    const hasStart = leaseStart.trim().length > 0;
+    const hasEnd = leaseEnd.trim().length > 0;
+    if (unit && (!hasStart || !hasEnd)) {
+      nextErrors.dates = 'Select both move-in / lease start and lease end dates.';
+    } else if (
+      (hasStart && !/^\d{4}-\d{2}-\d{2}$/.test(leaseStart)) ||
+      (hasEnd && !/^\d{4}-\d{2}-\d{2}$/.test(leaseEnd))
+    ) {
+      nextErrors.dates = 'Select valid lease start and end dates.';
+    } else if (hasStart && hasEnd && leaseEnd <= leaseStart) {
+      nextErrors.dates = 'Lease end date must be after move-in / lease start date.';
     }
 
     setErrors((prev) => ({ ...prev, ...nextErrors }));
@@ -4644,10 +5188,13 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
         email: cleanEmail,
         panNumber: cleanPan,
         occupation: occupation.trim() || 'Resident',
-        monthlyRent,
+        monthlyRent: editRentGstBreakdown.baseAmountWithoutGst,
         securityDeposit,
+        leaseStart,
         leaseEnd,
-        escalationPercent,
+        escalationPercent: parseEscalationPercent(escalationInput, 100),
+        gstRate,
+        gstMode,
         agreementFile: agreementFile ?? undefined,
         idProofFile: idProofFile ?? undefined,
         removeAgreementDoc,
@@ -4913,7 +5460,11 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
           <>
             <IndianCurrencyInput
               id="edit-ten-rent"
-              label="Agreed Monthly Rent"
+              label={
+                gstRate > 0 && gstMode === 'inclusive'
+                  ? 'Agreed Monthly Rent (Including GST)'
+                  : 'Agreed Monthly Rent (Excluding GST)'
+              }
               value={monthlyRent}
               onChange={(val) => {
                 setMonthlyRent(val);
@@ -4922,6 +5473,87 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
               required
               error={errors.rent}
             />
+
+            <div className="space-y-2.5">
+              <div>
+                <label htmlFor="edit-ten-gst-rate" className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]">
+                  GST Applicable on Rent
+                </label>
+                <select
+                  id="edit-ten-gst-rate"
+                  value={gstRate}
+                  onChange={(e) => setGstRate(normalizeGstRate(e.target.value))}
+                  className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[14px] font-medium text-[#0F172A]"
+                >
+                  {GST_DROPDOWN_OPTIONS.map((opt) => (
+                    <option key={opt.rate} value={opt.rate}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {gstRate > 0 && (
+                <div>
+                  <label className="mb-1.5 block text-[12px] font-semibold text-[#0F172A]">
+                    Rent GST Calculation Mode
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {GST_CALCULATION_MODE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setGstMode(opt.value)}
+                        className={`rounded-[8px] border px-3 py-2 text-left transition-colors ${
+                          gstMode === opt.value
+                            ? 'border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]'
+                            : 'border-[#E2E8F0] bg-white text-[#475569] hover:bg-[#F8F9FB]'
+                        }`}
+                      >
+                        <div className="text-[12.5px] font-semibold">{opt.label}</div>
+                        <div className="text-[10.5px] opacity-80">{opt.hint}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {monthlyRent > 0 && (
+                <div className="rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB] p-3 text-[12px] tabular-nums space-y-1.5">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                        Without GST
+                      </div>
+                      <div className="mt-0.5 font-bold text-[#0F172A]">
+                        {formatINR(editRentGstBreakdown.baseAmountWithoutGst)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                        GST ({editRentGstBreakdown.gstRate}%)
+                      </div>
+                      <div className="mt-0.5 font-bold text-[#1D4ED8]">
+                        {formatINR(editRentGstBreakdown.gstAmount)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                        With GST Total
+                      </div>
+                      <div className="mt-0.5 font-bold text-[#059669]">
+                        {formatINR(editRentGstBreakdown.totalWithGst)}
+                      </div>
+                    </div>
+                  </div>
+                  {editRentGstBreakdown.gstApplicable && (
+                    <div className="border-t border-[#E2E8F0] pt-1.5 text-[11px] text-[#64748B]">
+                      CGST ({editRentGstBreakdown.gstRate / 2}%): {formatINR(editRentGstBreakdown.cgstAmount)} · SGST ({editRentGstBreakdown.gstRate / 2}%): {formatINR(editRentGstBreakdown.sgstAmount)}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
             <div>
               <IndianCurrencyInput
@@ -4937,6 +5569,23 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
+                <label htmlFor="edit-ten-start" className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]">
+                  Move-In / Lease Start
+                </label>
+                <input
+                  id="edit-ten-start"
+                  type="date"
+                  value={leaseStart}
+                  onChange={(e) => {
+                    setLeaseStart(e.target.value);
+                    setErrors((prev) => ({ ...prev, dates: undefined }));
+                  }}
+                  className={`asset-input-field h-12 w-full rounded-[8px] border bg-white px-3 text-[13px] text-[#0F172A] tabular-nums ${
+                    errors.dates ? 'border-[#DC2626]' : 'border-[#E2E8F0]'
+                  }`}
+                />
+              </div>
+              <div>
                 <label htmlFor="edit-ten-end" className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]">
                   Lease End Date
                 </label>
@@ -4944,26 +5593,45 @@ export const EditTenantSheet: React.FC<EditTenantSheetProps> = ({
                   id="edit-ten-end"
                   type="date"
                   value={leaseEnd}
-                  onChange={(e) => setLeaseEnd(e.target.value)}
-                  className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13px] text-[#0F172A] tabular-nums"
-                />
-                <FieldError error={errors.leaseEnd} />
-              </div>
-              <div>
-                <label htmlFor="edit-ten-esc" className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]">
-                  Escalation (%)
-                </label>
-                <input
-                  id="edit-ten-esc"
-                  type="number"
-                  min={0}
-                  max={25}
-                  step={0.5}
-                  value={escalationPercent}
-                  onChange={(e) => setEscalationPercent(Number(e.target.value))}
-                  className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[14px] text-[#0F172A] tabular-nums"
+                  onChange={(e) => {
+                    setLeaseEnd(e.target.value);
+                    setErrors((prev) => ({ ...prev, dates: undefined }));
+                  }}
+                  className={`asset-input-field h-12 w-full rounded-[8px] border bg-white px-3 text-[13px] text-[#0F172A] tabular-nums ${
+                    errors.dates ? 'border-[#DC2626]' : 'border-[#E2E8F0]'
+                  }`}
                 />
               </div>
+            </div>
+            <FieldError error={errors.dates} />
+
+            {editProrationPreview && (
+              <div className="flex items-start gap-2 rounded-[10px] border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-[12px] text-[#1E3A8A] tabular-nums">
+                <Info className="h-4 w-4 shrink-0 text-[#1D4ED8] mt-0.5" />
+                <span>
+                  <strong>Prorated First Month ({formatBillingCycleLabel(editProrationPreview.cycle)}):</strong>{' '}
+                  {editProrationPreview.occupiedDays} of {editProrationPreview.totalDaysInCycle} days ={' '}
+                  <strong>{formatINR(editProrationPreview.effectiveRentRupees)}</strong> base rent
+                  {editProrationPreview.proratedGst.gstApplicable
+                    ? ` + ${formatINR(editProrationPreview.proratedGst.gstAmount)} GST (${editProrationPreview.proratedGst.gstRate}%) = ${formatINR(editProrationPreview.proratedGst.totalWithGst)} total.`
+                    : ' due.'}
+                </span>
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="edit-ten-esc" className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]">
+                Annual Escalation (%)
+              </label>
+              <input
+                id="edit-ten-esc"
+                type="text"
+                inputMode="decimal"
+                value={escalationInput}
+                onChange={(e) => setEscalationInput(sanitizeEscalationInput(e.target.value))}
+                placeholder="e.g. 5 or 10"
+                className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[14px] text-[#0F172A] tabular-nums"
+              />
             </div>
           </>
         )}

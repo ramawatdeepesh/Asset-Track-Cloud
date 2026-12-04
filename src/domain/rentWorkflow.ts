@@ -569,10 +569,11 @@ export function reconcileObligationWithPayments(params: {
     return entry.status === 'paid';
   });
 
-  const receivedPaise = activePayments.reduce(
-    (sum, p) => sum + Math.round(p.totalAmount * 100),
-    0
-  );
+  const receivedPaise = activePayments.reduce((sum, p) => {
+    const gstPart = typeof p.gstAmount === 'number' && p.gstAmount > 0 ? p.gstAmount : 0;
+    const principalRupees = Math.max(0, p.totalAmount - gstPart);
+    return sum + Math.round(principalRupees * 100);
+  }, 0);
   const principalPaise = Math.round(obligation.amountDue * 100);
 
   const evaluation = evaluateRentDueStatus({

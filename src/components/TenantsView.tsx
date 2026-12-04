@@ -12,13 +12,18 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { Property, Tenant, Unit } from '../types/assetTrack';
+import { GstRateOption, Property, Tenant, Unit } from '../types/assetTrack';
 import {
   formatDisplayINR,
   formatIndianDate,
   formatIndianPhone,
   getInitials,
 } from '../utils/formatters';
+import {
+  calculateGstBreakdown,
+  normalizeGstCalculationMode,
+  normalizeGstRate,
+} from '../utils/gst';
 import { filterTenantsByQuery } from '../utils/tenantSearch';
 import { buildWhatsAppClickToChatUrl } from '../domain/rentWorkflow';
 import { StatusBadge } from './StatusBadge';
@@ -36,8 +41,11 @@ interface TenantsViewProps {
   onEditTenant: (tenant: Tenant) => void;
   onDeleteTenant: (tenant: Tenant) => void;
   onOpenTenantDoc?: (docId: string, fileName?: string) => void;
+  defaultGstRate?: GstRateOption;
   privacyMode?: boolean;
 }
+
+type TenantRentDisplayMode = 'both' | 'inclusive' | 'exclusive';
 
 export const TenantsView: React.FC<TenantsViewProps> = ({
   tenants,
@@ -51,10 +59,12 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
   onEditTenant,
   onDeleteTenant,
   onOpenTenantDoc,
+  defaultGstRate = 0,
   privacyMode = false,
 }) => {
   const [search, setSearch] = useState('');
   const [viewTab, setViewTab] = useState<'active' | 'ex_tenants'>('active');
+  const [rentGstView, setRentGstView] = useState<TenantRentDisplayMode>('both');
 
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
   const propertyMap = useMemo(() => new Map(properties.map((p) => [p.id, p])), [properties]);
@@ -75,6 +85,25 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
   const filteredTenants = viewTab === 'active' ? filteredActiveTenants : filteredExTenants;
   const otherTabMatchCount =
     viewTab === 'active' ? filteredExTenants.length : filteredActiveTenants.length;
+
+  const activeRentGstTotals = useMemo(() => {
+    let totalWithoutGst = 0;
+    let totalGst = 0;
+    let totalWithGst = 0;
+    let gstTenantCount = 0;
+    for (const t of filteredActiveTenants) {
+      const u = unitMap.get(t.unitId);
+      if (!u) continue;
+      const rate =
+        t.gstRate !== undefined ? normalizeGstRate(t.gstRate) : normalizeGstRate(defaultGstRate);
+      const b = calculateGstBreakdown(u.monthlyRent, rate, 'exclusive');
+      totalWithoutGst += b.baseAmountWithoutGst;
+      totalGst += b.gstAmount;
+      totalWithGst += b.totalWithGst;
+      if (b.gstApplicable) gstTenantCount += 1;
+    }
+    return { totalWithoutGst, totalGst, totalWithGst, gstTenantCount };
+  }, [filteredActiveTenants, unitMap, defaultGstRate]);
 
   return (
     <div className="space-y-4">
@@ -174,6 +203,66 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
           Ex-Tenants ({hasQuery ? `${filteredExTenants.length}/${exTenants.length}` : exTenants.length})
         </button>
       </div>
+
+      {/* Active Tenants GST Calculation Mode Selector & Monthly Rent Summary */}
+      {viewTab === 'active' && filteredActiveTenants.length > 0 && (
+        <div className="rounded-[12px] border border-[#E2E8F0] bg-white p-3 space-y-2.5 elevation-tier-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+              Monthly Rent GST View
+            </span>
+            <div className="inline-flex rounded-[8px] bg-[#F1F4F8] p-0.5 text-[11px] font-semibold">
+              {(
+                [
+                  { id: 'both', label: 'Excl. & Incl. GST' },
+                  { id: 'inclusive', label: 'Including GST' },
+                  { id: 'exclusive', label: 'Excluding GST' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setRentGstView(opt.id)}
+                  className={`rounded-[6px] px-2.5 py-1 transition-colors whitespace-nowrap ${
+                    rentGstView === opt.id
+                      ? 'bg-white text-[#1D4ED8] shadow-xs'
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 border-t border-[#EDF2F7] pt-2.5 text-[12px] tabular-nums">
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                Rent (Excl. GST)
+              </div>
+              <div className="mt-0.5 font-bold text-[#0F172A]">
+                {formatDisplayINR(activeRentGstTotals.totalWithoutGst, privacyMode)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                Monthly GST ({activeRentGstTotals.gstTenantCount})
+              </div>
+              <div className="mt-0.5 font-bold text-[#1D4ED8]">
+                {formatDisplayINR(activeRentGstTotals.totalGst, privacyMode)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+                Rent (Incl. GST)
+              </div>
+              <div className="mt-0.5 font-bold text-[#059669]">
+                {formatDisplayINR(activeRentGstTotals.totalWithGst, privacyMode)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Tenant / Ex-Tenant List */}
       {sourceList.length === 0 ? (
@@ -338,6 +427,105 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                     </>
                   )}
                 </div>
+
+                {/* Per-Tenant Monthly Rent & GST Calculation Breakdown */}
+                {!isExTenant && unit && (() => {
+                  const effectiveGstRate =
+                    tenant.gstRate !== undefined
+                      ? normalizeGstRate(tenant.gstRate)
+                      : normalizeGstRate(defaultGstRate);
+                  const tenantGstMode = normalizeGstCalculationMode(tenant.gstMode);
+                  const rentGst = calculateGstBreakdown(unit.monthlyRent, effectiveGstRate, 'exclusive');
+
+                  return (
+                    <div className="mt-3 rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB] p-2.5 text-[11.5px] tabular-nums">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#64748B]">
+                          Monthly Rent &amp; GST
+                        </span>
+                        <span
+                          className={`inline-flex items-center rounded-[5px] px-1.5 py-0.5 text-[10px] font-semibold ${
+                            rentGst.gstApplicable
+                              ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                              : 'bg-[#F1F5F9] text-[#475569]'
+                          }`}
+                        >
+                          {rentGst.gstApplicable
+                            ? `GST ${rentGst.gstRate}% · ${tenantGstMode === 'inclusive' ? 'Incl. GST' : 'Excl. GST'}`
+                            : 'Without GST (0%)'}
+                        </span>
+                      </div>
+
+                      {rentGstView === 'both' ? (
+                        <div className="mt-2 grid grid-cols-3 gap-2">
+                          <div>
+                            <div className="text-[10px] font-medium text-[#64748B]">Without GST</div>
+                            <div className="mt-0.5 font-bold text-[#0F172A]">
+                              {formatDisplayINR(rentGst.baseAmountWithoutGst, privacyMode)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-medium text-[#64748B]">
+                              GST ({rentGst.gstRate}%)
+                            </div>
+                            <div className="mt-0.5 font-bold text-[#1D4ED8]">
+                              {formatDisplayINR(rentGst.gstAmount, privacyMode)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-medium text-[#64748B]">With GST</div>
+                            <div className="mt-0.5 font-bold text-[#059669]">
+                              {formatDisplayINR(rentGst.totalWithGst, privacyMode)}
+                            </div>
+                          </div>
+                        </div>
+                      ) : rentGstView === 'inclusive' ? (
+                        <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                          <div>
+                            <span className="text-[10.5px] text-[#64748B]">Including GST: </span>
+                            <span className="text-[14px] font-bold text-[#059669]">
+                              {formatDisplayINR(rentGst.totalWithGst, privacyMode)}
+                            </span>
+                          </div>
+                          <span className="text-[10.5px] text-[#475569]">
+                            Base {formatDisplayINR(rentGst.baseAmountWithoutGst, privacyMode)} + GST{' '}
+                            {formatDisplayINR(rentGst.gstAmount, privacyMode)}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                          <div>
+                            <span className="text-[10.5px] text-[#64748B]">Excluding GST: </span>
+                            <span className="text-[14px] font-bold text-[#0F172A]">
+                              {formatDisplayINR(rentGst.baseAmountWithoutGst, privacyMode)}
+                            </span>
+                          </div>
+                          <span className="text-[10.5px] text-[#475569]">
+                            {rentGst.gstApplicable
+                              ? `+ GST ${formatDisplayINR(rentGst.gstAmount, privacyMode)} = ${formatDisplayINR(rentGst.totalWithGst, privacyMode)}`
+                              : 'No GST applied'}
+                          </span>
+                        </div>
+                      )}
+
+                      {rentGst.gstApplicable && (
+                        <div className="mt-1.5 flex items-center justify-between border-t border-[#E2E8F0] pt-1.5 text-[10px] text-[#64748B]">
+                          <span>
+                            CGST ({rentGst.gstRate / 2}%): {formatDisplayINR(rentGst.cgstAmount, privacyMode)} · SGST ({rentGst.gstRate / 2}%): {formatDisplayINR(rentGst.sgstAmount, privacyMode)}
+                          </span>
+                          {unit.monthlyMaintenance > 0 && (
+                            <span>+ {formatDisplayINR(unit.monthlyMaintenance, privacyMode)} maint</span>
+                          )}
+                        </div>
+                      )}
+                      {!rentGst.gstApplicable && unit.monthlyMaintenance > 0 && (
+                        <div className="mt-1 text-[10px] text-[#64748B]">
+                          + {formatDisplayINR(unit.monthlyMaintenance, privacyMode)} monthly maintenance
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {isExTenant && tenant.settlement && (
                   <div className="mt-3 rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB] p-2.5 text-[11px] space-y-1.5">

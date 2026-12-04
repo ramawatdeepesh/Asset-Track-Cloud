@@ -15,6 +15,7 @@ import {
 import { formatInternationalPhoneForWaMe } from '../domain/rentWorkflow';
 import type { LandlordProfile, MediaPhoto, Property, Unit } from '../types/assetTrack';
 import {
+  normalizeToIndianMobileDigits,
   parseVCardContact,
   pickContactFromDevice,
   type PickedPhoneContact,
@@ -149,9 +150,13 @@ export const ShareEnquirySheet: React.FC<ShareEnquirySheetProps> = ({
     photoCount: selectedPhotos.length,
   });
 
-  const cleanWaDigits = prospectPhone.trim()
-    ? formatInternationalPhoneForWaMe(prospectPhone.trim())
-    : '';
+  const normalizedPhoneDigits = prospectPhone.replace(/\D/g, '').slice(0, 10);
+  const hasIncompletePhone =
+    normalizedPhoneDigits.length > 0 && normalizedPhoneDigits.length < 10;
+  const cleanWaDigits =
+    normalizedPhoneDigits.length === 10
+      ? formatInternationalPhoneForWaMe(normalizedPhoneDigits)
+      : '';
   const waUrl = cleanWaDigits
     ? `https://wa.me/${cleanWaDigits}?text=${encodeURIComponent(listingText)}`
     : `https://wa.me/?text=${encodeURIComponent(listingText)}`;
@@ -521,21 +526,37 @@ export const ShareEnquirySheet: React.FC<ShareEnquirySheetProps> = ({
                   htmlFor="enquiry-prospect-phone"
                   className="mb-1 block text-[12px] font-semibold text-[#0F172A]"
                 >
-                  WhatsApp Number
+                  WhatsApp Number <span className="font-normal text-[#64748B]">(+91)</span>
                 </label>
-                <div className="asset-input flex h-10 w-full items-center rounded-[8px] border border-[#E2E8F0] bg-white">
+                <div
+                  className={`asset-input flex h-10 w-full items-center rounded-[8px] border bg-white ${
+                    hasIncompletePhone ? 'border-[#D97706]' : 'border-[#E2E8F0]'
+                  }`}
+                >
                   <input
                     id="enquiry-prospect-phone"
                     type="tel"
                     inputMode="numeric"
                     autoComplete="tel-national"
+                    maxLength={10}
+                    pattern="[0-9]{10}"
                     value={prospectPhone}
                     onChange={(e) => {
-                      setProspectPhone(e.target.value);
+                      const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
+                      setProspectPhone(digits);
+                      if (contactPickerNotice) setContactPickerNotice(null);
+                    }}
+                    onPaste={(e) => {
+                      const pasted = e.clipboardData?.getData('text') ?? '';
+                      if (!pasted) return;
+                      e.preventDefault();
+                      const normalized = normalizeToIndianMobileDigits(pasted).slice(0, 10);
+                      setProspectPhone(normalized);
                       if (contactPickerNotice) setContactPickerNotice(null);
                     }}
                     placeholder="10-digit mobile"
-                    className="h-full min-w-0 flex-1 bg-transparent px-3 text-[13px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none tabular-nums"
+                    aria-invalid={hasIncompletePhone}
+                    className="h-full min-w-0 flex-1 bg-transparent px-2.5 text-[13px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none tabular-nums"
                   />
                   <button
                     type="button"
@@ -548,7 +569,7 @@ export const ShareEnquirySheet: React.FC<ShareEnquirySheetProps> = ({
                         const res = await pickContactFromDevice();
                         if (res.status === 'selected') {
                           const applyPicked = (c: PickedPhoneContact) => {
-                            setProspectPhone(c.phoneDigits);
+                            setProspectPhone(c.phoneDigits.replace(/\D/g, '').slice(0, 10));
                             if (!prospectName.trim() && c.name) {
                               setProspectName(c.name);
                             }
@@ -575,6 +596,11 @@ export const ShareEnquirySheet: React.FC<ShareEnquirySheetProps> = ({
                     <span>Contacts</span>
                   </button>
                 </div>
+                {hasIncompletePhone && (
+                  <p className="mt-1 text-[11px] font-medium text-[#B45309] tabular-nums">
+                    Enter 10 digits ({normalizedPhoneDigits.length}/10)
+                  </p>
+                )}
               </div>
             </div>
 
@@ -624,7 +650,7 @@ export const ShareEnquirySheet: React.FC<ShareEnquirySheetProps> = ({
                     setContactPickerNotice('No valid phone number was found in that .vcf contact card.');
                     return;
                   }
-                  setProspectPhone(parsed.phoneDigits);
+                  setProspectPhone(parsed.phoneDigits.replace(/\D/g, '').slice(0, 10));
                   if (!prospectName.trim() && parsed.name) {
                     setProspectName(parsed.name);
                   }

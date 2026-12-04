@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { LandlordProfile, LedgerEntry, Property, Tenant, Unit } from '../types/assetTrack';
 import { formatIndianComma, formatIndianDate, formatIndianPhone } from './formatters';
+import { entryHasGst, getEntryGstAmount, getEntryWithoutGstAmount } from './gst';
 import { saveOrShareExportFile } from './mobileDownload';
 
 const DEFAULT_LANDLORD_PROFILE: LandlordProfile = {
@@ -252,6 +253,14 @@ export function buildRentReceiptPdfDoc({
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(71, 85, 105);
+  if (landlordProfile.gstLegalName && landlordProfile.gstLegalName.trim()) {
+    doc.text(`Trade Name: ${landlordProfile.gstLegalName.trim()}`, margin, leftY);
+    leftY += 5.5;
+  }
+  if (landlordProfile.gstin && landlordProfile.gstin.trim()) {
+    doc.text(`Landlord GSTIN: ${landlordProfile.gstin.trim().toUpperCase()}`, margin, leftY);
+    leftY += 5.5;
+  }
   if (landlordProfile.pan && landlordProfile.pan.trim() && !isExpenseEntry) {
     doc.text(`Landlord PAN: ${landlordProfile.pan.trim().toUpperCase()}`, margin, leftY);
     leftY += 5.5;
@@ -355,16 +364,42 @@ export function buildRentReceiptPdfDoc({
     });
   }
 
+  const hasGst = entryHasGst(entry);
+  const entryGstAmount = getEntryGstAmount(entry);
+  const entryWithoutGst = getEntryWithoutGstAmount(entry);
+  const gstRateLabel = entry.gstRate ? `${entry.gstRate}%` : 'GST';
+
   if (lineItems.length === 0) {
     lineItems.push({
       desc: entry.entryType,
       meta: entry.billingCycle,
-      amount: entry.totalAmount,
+      amount: hasGst ? entryWithoutGst : entry.totalAmount,
+    });
+  }
+
+  if (hasGst && entryGstAmount !== 0) {
+    const halfRate = entry.gstRate ? entry.gstRate / 2 : 0;
+    const cgstAmt = Math.round(entryGstAmount / 2);
+    const sgstAmt = entryGstAmount - cgstAmt;
+    lineItems.push({
+      desc: 'Taxable Value (Without GST)',
+      meta: 'Subtotal',
+      amount: entryWithoutGst,
+    });
+    lineItems.push({
+      desc: halfRate > 0 ? `CGST @ ${halfRate}%` : `CGST (${gstRateLabel})`,
+      meta: 'Central GST',
+      amount: cgstAmt,
+    });
+    lineItems.push({
+      desc: halfRate > 0 ? `SGST @ ${halfRate}%` : `SGST (${gstRateLabel})`,
+      meta: 'State GST',
+      amount: sgstAmt,
     });
   }
 
   lineItems.forEach((item, idx) => {
-    const rowH = 11;
+    const rowH = 10.5;
     doc.setFillColor(idx % 2 === 0 ? 255 : 248, idx % 2 === 0 ? 255 : 249, idx % 2 === 0 ? 255 : 251);
     doc.setDrawColor(237, 242, 247);
     doc.rect(margin, y, contentWidth, rowH, 'FD');
@@ -372,14 +407,14 @@ export function buildRentReceiptPdfDoc({
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(doc.splitTextToSize(item.desc, 92)[0] ?? item.desc, margin + 4, y + 7);
+    doc.text(doc.splitTextToSize(item.desc, 92)[0] ?? item.desc, margin + 4, y + 6.8);
 
     doc.setTextColor(71, 85, 105);
-    doc.text(item.meta, margin + 102, y + 7);
+    doc.text(item.meta, margin + 102, y + 6.8);
 
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
-    doc.text(formatPdfCurrency(item.amount), pageWidth - margin - 4, y + 7, {
+    doc.text(formatPdfCurrency(item.amount), pageWidth - margin - 4, y + 6.8, {
       align: 'right',
     });
 

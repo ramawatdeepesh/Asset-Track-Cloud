@@ -26,6 +26,19 @@
           "minLength": 0,
           "maxLength": 24
         },
+        "gstin": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "gstLegalName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "defaultGstRate": {
+          "type": "number"
+        },
         "email": {
           "type": "string",
           "minLength": 0,
@@ -282,6 +295,13 @@
         "escalationPercent": {
           "type": "number"
         },
+        "gstRate": {
+          "type": "number"
+        },
+        "gstMode": {
+          "type": "string",
+          "enum": ["exclusive", "inclusive"]
+        },
         "status": {
           "type": "string",
           "enum": ["active", "ex_tenant"]
@@ -507,6 +527,15 @@
         "totalAmount": {
           "type": "number"
         },
+        "gstApplicable": {
+          "type": "boolean"
+        },
+        "gstRate": {
+          "type": "number"
+        },
+        "gstAmount": {
+          "type": "number"
+        },
         "mode": {
           "type": "string",
           "minLength": 1,
@@ -688,6 +717,11 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "propertyId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "unitId": {
           "type": "string",
           "minLength": 0,
           "maxLength": 128

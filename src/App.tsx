@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   auth,
+  formatGoogleSignInError,
   signInWithGoogle,
   signOutCloud,
 } from './services/firebase';
@@ -63,6 +64,8 @@ import {
 } from './domain/rentWorkflow';
 import {
   ActivityAuditRecord,
+  GstCalculationMode,
+  GstRateOption,
   LandlordProfile,
   LedgerEntry,
   LocalNotificationPreferences,
@@ -78,6 +81,11 @@ import {
   Unit,
 } from './types/assetTrack';
 import { formatIndianPhone, formatINR } from './utils/formatters';
+import {
+  buildScopedAuditHistory,
+  calculateGstBreakdown,
+  splitTaxablePaymentComponents,
+} from './utils/gst';
 import { saveOrShareExportFile } from './utils/mobileDownload';
 import { getStoredUserConsent, type UserConsentRecord } from './utils/userConsent';
 import { OverviewView } from './components/OverviewView';
@@ -101,6 +109,7 @@ import { MonthlyReportSheet } from './components/MonthlyReportSheet';
 import { ShareEnquirySheet } from './components/ShareEnquirySheet';
 import { LegalDocumentSheet } from './components/LegalDocumentSheet';
 import { EditExpenseSheet } from './components/EditExpenseSheet';
+import { HistorySheet } from './components/HistorySheet';
 import {
   AddExpenseSheet,
   AddPropertyUnitSheet,
@@ -183,6 +192,7 @@ export default function App() {
   const [isAuthBusy, setIsAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [cloudRefreshTick, setCloudRefreshTick] = useState(0);
+  const authSignInInFlightRef = useRef(false);
 
   // Live Cloud Portfolio State
   const portfolioStateRef = useRef<CloudPortfolioState>(EMPTY_CLOUD_STATE);
@@ -234,6 +244,11 @@ export default function App() {
   const [editingTenant, setEditingTenant] = useState<Tenant | null>(null);
   const [moveOutTenant, setMoveOutTenant] = useState<Tenant | null>(null);
   const [editingExpense, setEditingExpense] = useState<LedgerEntry | null>(null);
+  const [historyTarget, setHistoryTarget] = useState<
+    | { type: 'property'; property: Property }
+    | { type: 'unit'; unit: Unit; property?: Property | null }
+    | null
+  >(null);
   const [legalDocTab, setLegalDocTab] = useState<'privacy' | 'terms' | null>(null);
   const [isTourOpen, setIsTourOpen] = useState(false);
   const [loadedSnapshotUid, setLoadedSnapshotUid] = useState<string | null>(null);
@@ -274,6 +289,7 @@ export default function App() {
     setEditingTenant(null);
     setMoveOutTenant(null);
     setEditingExpense(null);
+    setHistoryTarget(null);
     setLegalDocTab(null);
     setIsTourOpen(false);
     setIsExportBackupOpen(false);
@@ -306,7 +322,7 @@ export default function App() {
       if (!active) return;
       if (user) {
         try {
-          await ensureCloudWorkspace(user);
+          await ensureCloudWorkspace(user, getStoredUserConsent());
           if (!active) return;
           setAuthError(null);
           setCloudUser(user);
@@ -465,7 +481,7 @@ export default function App() {
   }, [liveObligations, liveLedger, liveUnits, liveTenants]);
 
   const handleSignInWithGoogle = async (consent?: UserConsentRecord) => {
-    if (isAuthBusy) return;
+    if (isAuthBusy || authSignInInFlightRef.current) return;
     const verifiedConsent = consent ?? getStoredUserConsent();
     if (!verifiedConsent) {
       setAuthError(
@@ -473,24 +489,28 @@ export default function App() {
       );
       return;
     }
+    authSignInInFlightRef.current = true;
     setIsAuthBusy(true);
     setAuthError(null);
     try {
+      // Call signInWithGoogle synchronously before any await to preserve the browser user gesture
       const user = await signInWithGoogle();
+      if (!user) {
+        setAuthError(null);
+        return;
+      }
       await ensureCloudWorkspace(user, verifiedConsent);
       showToast('Signed in to Asset Track Cloud');
     } catch (err) {
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      if (auth.currentUser) {
+        await ensureCloudWorkspace(auth.currentUser, verifiedConsent);
         setAuthError(null);
+        showToast('Signed in to Asset Track Cloud');
       } else {
-        setAuthError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to sign in with Google right now. Please try again.'
-        );
+        setAuthError(formatGoogleSignInError(err));
       }
     } finally {
+      authSignInInFlightRef.current = false;
       setIsAuthBusy(false);
     }
   };
@@ -557,6 +577,8 @@ export default function App() {
     obligationId?: string;
     rentAmount: number;
     utilityAmount: number;
+    gstRate: GstRateOption;
+    gstMode: GstCalculationMode;
     mode: PaymentMode;
     referenceId: string;
     notes: string;
@@ -572,7 +594,16 @@ export default function App() {
     }
 
     const tenant = liveTenants.find((t) => t.id === targetUnit.tenantId);
-    const totalAmount = payload.rentAmount + payload.utilityAmount;
+    const {
+      taxableRent,
+      taxableUtility,
+      breakdown: gstBreakdown,
+    } = splitTaxablePaymentComponents({
+      rentInput: payload.rentAmount,
+      utilityInput: payload.utilityAmount,
+      gstRate: payload.gstRate,
+      gstMode: payload.gstMode,
+    });
     const cycleIso = payload.date.slice(0, 7);
     const matchedObligation =
       (payload.obligationId
@@ -595,6 +626,8 @@ export default function App() {
           obligationId: matchedObligation?.id,
           rentRupees: payload.rentAmount,
           utilityRupees: payload.utilityAmount,
+          gstRate: payload.gstRate,
+          gstMode: payload.gstMode,
           mode: payload.mode,
           referenceId: payload.referenceId,
           notes: payload.notes,
@@ -615,9 +648,12 @@ export default function App() {
         billingCycleIso: effectiveCycleIso,
         date: payload.date,
         entryType: 'Rent & Utility',
-        rentAmount: Math.round(payload.rentAmount),
-        utilityAmount: Math.round(payload.utilityAmount),
-        totalAmount: Math.round(totalAmount),
+        rentAmount: taxableRent,
+        utilityAmount: taxableUtility,
+        totalAmount: gstBreakdown.totalWithGst,
+        gstApplicable: gstBreakdown.gstApplicable,
+        gstRate: gstBreakdown.gstRate,
+        gstAmount: gstBreakdown.gstAmount,
         mode: payload.mode,
         referenceId: payload.referenceId.trim() || `${payload.mode}-${payload.date}`,
         status: 'paid',
@@ -627,7 +663,7 @@ export default function App() {
         obligationId: matchedObligation?.id,
       };
       showToast(
-        `Saved ${formatINR(totalAmount)} for ${targetUnit.unitCode}`,
+        `Saved ${formatINR(gstBreakdown.totalWithGst)}${gstBreakdown.gstApplicable ? ` (incl. ${gstBreakdown.gstRate}% GST)` : ''} for ${targetUnit.unitCode}`,
         'success',
         {
           label: 'Share Receipt',
@@ -841,6 +877,8 @@ export default function App() {
     vendorCategory: string;
     vendorCategoryComments: string;
     amount: number;
+    gstRate: GstRateOption;
+    gstMode: GstCalculationMode;
     mode: PaymentMode;
     notes: string;
   }) => {
@@ -850,6 +888,8 @@ export default function App() {
       showToast('Select a unit before logging a bill', 'error');
       throw new Error('Unit required');
     }
+
+    const gstBreakdown = calculateGstBreakdown(payload.amount, payload.gstRate, payload.gstMode);
 
     try {
       await addCloudExpense(
@@ -861,12 +901,16 @@ export default function App() {
           vendorCategory: payload.vendorCategory,
           vendorCategoryComments: payload.vendorCategoryComments,
           amount: payload.amount,
+          gstRate: payload.gstRate,
+          gstMode: payload.gstMode,
           mode: payload.mode,
           notes: payload.notes,
         },
         portfolioStateRef.current
       );
-      showToast(`Logged ${formatINR(payload.amount)} for ${unit.unitCode}`);
+      showToast(
+        `Logged ${formatINR(gstBreakdown.totalWithGst)}${gstBreakdown.gstApplicable ? ` (incl. ${gstBreakdown.gstRate}% GST)` : ''} for ${unit.unitCode}`
+      );
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Failed to log expense';
       showToast(msg.slice(0, 120), 'error');
@@ -882,14 +926,23 @@ export default function App() {
     vendorCategory: string;
     vendorCategoryComments?: string;
     amount: number;
+    gstRate?: GstRateOption;
+    gstMode?: GstCalculationMode;
     mode: PaymentMode;
     date: string;
     notes: string;
   }) => {
     if (!cloudUser) return;
+    const gstBreakdown = calculateGstBreakdown(
+      payload.amount,
+      payload.gstRate ?? 0,
+      payload.gstMode ?? 'exclusive'
+    );
     try {
       await updateCloudExpense(cloudUser.uid, payload);
-      showToast(`Updated expense to ${formatINR(payload.amount)}`);
+      showToast(
+        `Updated expense to ${formatINR(gstBreakdown.totalWithGst)}${gstBreakdown.gstApplicable ? ` (incl. ${gstBreakdown.gstRate}% GST)` : ''}`
+      );
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Failed to update expense';
       showToast(msg.slice(0, 120), 'error');
@@ -921,6 +974,8 @@ export default function App() {
     leaseStart: string;
     leaseEnd: string;
     escalationPercent: number;
+    gstRate: GstRateOption;
+    gstMode: GstCalculationMode;
     agreementFile?: File;
     idProofFile?: File;
   }) => {
@@ -1072,8 +1127,11 @@ export default function App() {
     occupation: string;
     monthlyRent: number;
     securityDeposit: number;
+    leaseStart: string;
     leaseEnd: string;
     escalationPercent: number;
+    gstRate: GstRateOption;
+    gstMode: GstCalculationMode;
     agreementFile?: File;
     idProofFile?: File;
     removeAgreementDoc?: boolean;
@@ -1215,6 +1273,37 @@ export default function App() {
   const waRecentLogs = waContext
     ? liveReminderLogs.filter((r) => r.unitId === waContext.unit.id)
     : [];
+
+  const scopedHistory = useMemo(() => {
+    if (!historyTarget) {
+      return { ledgerEntries: [] as LedgerEntry[], historyEvents: [] };
+    }
+    return buildScopedAuditHistory({
+      scope:
+        historyTarget.type === 'property'
+          ? { type: 'property', propertyId: historyTarget.property.id }
+          : {
+              type: 'unit',
+              unitId: historyTarget.unit.id,
+              propertyId: historyTarget.unit.propertyId,
+              unitCode: historyTarget.unit.unitCode,
+            },
+      activityEvents,
+      reminderLogs: liveReminderLogs,
+      ledger: liveLedger,
+      units: liveUnits,
+      tenants: liveTenants,
+      exTenants: liveExTenants,
+    });
+  }, [
+    historyTarget,
+    activityEvents,
+    liveReminderLogs,
+    liveLedger,
+    liveUnits,
+    liveTenants,
+    liveExTenants,
+  ]);
 
   // 1. Cloud Auth Initialization Gate
   if (!authReady) {
@@ -1456,6 +1545,12 @@ export default function App() {
               onDeleteProperty={(p) => setDeletingProperty(p)}
               onEditUnit={(u) => setEditingUnit(u)}
               onDeleteUnit={(u) => setDeletingUnit(u)}
+              onViewPropertyHistory={(property) =>
+                setHistoryTarget({ type: 'property', property })
+              }
+              onViewUnitHistory={(unit, property) =>
+                setHistoryTarget({ type: 'unit', unit, property })
+              }
               onShareEnquiry={(property, unit) =>
                 setEnquiryContext({ propertyId: property.id, unitId: unit?.id ?? null })
               }
@@ -1484,6 +1579,7 @@ export default function App() {
               onEditTenant={(t) => setEditingTenant(t)}
               onDeleteTenant={(t) => setMoveOutTenant(t)}
               onOpenTenantDoc={handleOpenLocalDoc}
+              defaultGstRate={liveProfile.defaultGstRate}
               privacyMode={privacyMode}
             />
           )}
@@ -1595,6 +1691,7 @@ export default function App() {
           obligations={liveObligations}
           existingEntries={liveLedger}
           initialUnit={paymentSheetUnit}
+          defaultGstRate={liveProfile.defaultGstRate}
           referenceDateIso={toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata')}
           onSubmit={handleRecordPaymentSubmit}
         />
@@ -1663,6 +1760,9 @@ export default function App() {
           onQuickDial={handleQuickDial}
           onEditUnit={(u) => setEditingUnit(u)}
           onDeleteUnit={(u) => setDeletingUnit(u)}
+          onViewUnitHistory={(u, prop) =>
+            setHistoryTarget({ type: 'unit', unit: u, property: prop })
+          }
           onMoveOutTenant={(t) => setMoveOutTenant(t)}
           onOpenTenantDoc={handleOpenLocalDoc}
           loadTenantDoc={(docId) =>
@@ -1673,6 +1773,7 @@ export default function App() {
           }
           onAddUnitPhotos={handleQuickAddUnitPhotos}
           onDeletePhoto={handleDeletePhoto}
+          defaultGstRate={liveProfile.defaultGstRate}
           privacyMode={privacyMode}
         />
 
@@ -1707,6 +1808,7 @@ export default function App() {
           isOpen={isAddExpenseOpen}
           onClose={() => setIsAddExpenseOpen(false)}
           units={liveUnits}
+          defaultGstRate={liveProfile.defaultGstRate}
           onSubmit={handleAddExpense}
         />
 
@@ -1715,6 +1817,7 @@ export default function App() {
           onClose={() => setIsOnboardOpen(false)}
           units={liveUnits}
           initialUnit={onboardUnit}
+          defaultGstRate={liveProfile.defaultGstRate}
           onSubmit={handleOnboardTenant}
         />
 
@@ -1762,6 +1865,7 @@ export default function App() {
               ? liveUnits.find((u) => u.id === editingTenant.unitId) ?? null
               : null
           }
+          defaultGstRate={liveProfile.defaultGstRate}
           loadPrivateDetails={async (tenantId) => {
             const found =
               liveTenants.find((t) => t.id === tenantId) ??
@@ -1886,6 +1990,41 @@ export default function App() {
           onClose={() => setEditingExpense(null)}
           onUpdate={handleUpdateExpense}
           onDelete={handleDeleteExpense}
+        />
+
+        <HistorySheet
+          isOpen={Boolean(historyTarget)}
+          onClose={() => setHistoryTarget(null)}
+          title={
+            historyTarget?.type === 'property'
+              ? `${historyTarget.property.name} — Audit History`
+              : historyTarget?.type === 'unit'
+                ? `${historyTarget.unit.unitCode} — Audit History`
+                : 'Audit History'
+          }
+          subtitle={
+            historyTarget?.type === 'property'
+              ? `${historyTarget.property.locality}, ${historyTarget.property.city}`
+              : historyTarget?.type === 'unit'
+                ? [
+                    historyTarget.unit.title,
+                    historyTarget.property?.name ??
+                      liveProperties.find((p) => p.id === historyTarget.unit.propertyId)?.name,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : undefined
+          }
+          ledgerEntries={scopedHistory.ledgerEntries}
+          historyEvents={scopedHistory.historyEvents}
+          units={liveUnits}
+          properties={liveProperties}
+          onViewReceipt={(entry) => {
+            setHistoryTarget(null);
+            setReceiptEntry(entry);
+          }}
+          defaultTab="activity"
+          privacyMode={privacyMode}
         />
 
         <LegalDocumentSheet

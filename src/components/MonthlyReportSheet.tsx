@@ -12,6 +12,7 @@ import {
 import { buildMonthlyBookkeepingReport } from '../domain/monthlyReport';
 import { shiftBillingCycle, toDateOnlyInTimeZone } from '../domain/rentWorkflow';
 import type {
+  GstFilterMode,
   LandlordProfile,
   LedgerEntry,
   Property,
@@ -20,6 +21,7 @@ import type {
   Unit,
 } from '../types/assetTrack';
 import { formatDisplayINR, formatIndianDate } from '../utils/formatters';
+import { GST_FILTER_OPTIONS } from '../utils/gst';
 import {
   exportMonthlyBookkeepingCsv,
   generateMonthlyBookkeepingPdf,
@@ -63,6 +65,7 @@ export const MonthlyReportSheet: React.FC<MonthlyReportSheetProps> = ({
   );
   const [monthIso, setMonthIso] = useState<string>(initialMonthIso || currentCycleIso);
   const [propertyId, setPropertyId] = useState<string | 'all'>('all');
+  const [gstFilter, setGstFilter] = useState<GstFilterMode>('all');
   const [activeTab, setActiveTab] = useState<ReportSectionTab>('overview');
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingCsv, setIsExportingCsv] = useState(false);
@@ -77,6 +80,7 @@ export const MonthlyReportSheet: React.FC<MonthlyReportSheetProps> = ({
         : currentCycleIso
     );
     setPropertyId('all');
+    setGstFilter('all');
     setActiveTab('overview');
   }, [isOpen, initialMonthIso, currentCycleIso]);
 
@@ -85,6 +89,7 @@ export const MonthlyReportSheet: React.FC<MonthlyReportSheetProps> = ({
       buildMonthlyBookkeepingReport({
         monthIso,
         propertyId,
+        gstFilter,
         properties,
         units,
         tenants,
@@ -97,6 +102,7 @@ export const MonthlyReportSheet: React.FC<MonthlyReportSheetProps> = ({
     [
       monthIso,
       propertyId,
+      gstFilter,
       properties,
       units,
       tenants,
@@ -218,24 +224,38 @@ export const MonthlyReportSheet: React.FC<MonthlyReportSheetProps> = ({
             </button>
           </div>
 
-          {properties.length > 1 && (
-            <div className="relative">
-              <Building2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#475569]" />
-              <select
-                aria-label="Filter report by property"
-                value={propertyId}
-                onChange={(e) => setPropertyId(e.target.value)}
-                className="asset-input-field h-10 w-full rounded-[8px] border border-[#E2E8F0] bg-white pl-9 pr-3 text-[13px] font-semibold text-[#0F172A]"
-              >
-                <option value="all">All Properties ({properties.length})</option>
-                {properties.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.city})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <div className={properties.length > 1 ? 'grid grid-cols-2 gap-2' : ''}>
+            {properties.length > 1 && (
+              <div className="relative">
+                <Building2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#475569]" />
+                <select
+                  aria-label="Filter report by property"
+                  value={propertyId}
+                  onChange={(e) => setPropertyId(e.target.value)}
+                  className="asset-input-field h-10 w-full rounded-[8px] border border-[#E2E8F0] bg-white pl-9 pr-3 text-[12.5px] font-semibold text-[#0F172A]"
+                >
+                  <option value="all">All Properties ({properties.length})</option>
+                  {properties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.city})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <select
+              aria-label="Filter report by GST status"
+              value={gstFilter}
+              onChange={(e) => setGstFilter(e.target.value as GstFilterMode)}
+              className="asset-input-field h-10 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12.5px] font-semibold text-[#0F172A]"
+            >
+              {GST_FILTER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
         {/* Privacy Mode Notice */}
@@ -289,6 +309,28 @@ export const MonthlyReportSheet: React.FC<MonthlyReportSheetProps> = ({
             </div>
             <div className="mt-1 text-[11px] text-[#64748B] tabular-nums">
               Deposits held: {formatDisplayINR(report.summary.securityDepositsHeldRupees, privacyMode)}
+            </div>
+          </div>
+        </div>
+
+        {/* GST Summary Strip */}
+        <div className="grid grid-cols-3 gap-2 rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB] px-3 py-2 text-[11px]">
+          <div>
+            <div className="text-[#64748B]">Without GST</div>
+            <div className="font-bold text-[#0F172A] tabular-nums">
+              {formatDisplayINR(report.summary.collectedWithoutGstRupees, privacyMode)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[#64748B]">GST Collected</div>
+            <div className="font-bold text-[#1D4ED8] tabular-nums">
+              {formatDisplayINR(report.summary.collectedGstRupees, privacyMode)}
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="text-[#64748B]">With GST Total</div>
+            <div className="font-bold text-[#059669] tabular-nums">
+              {formatDisplayINR(report.summary.collectedRentRupees, privacyMode)}
             </div>
           </div>
         </div>
@@ -494,20 +536,27 @@ export const MonthlyReportSheet: React.FC<MonthlyReportSheetProps> = ({
                       </div>
                     )}
                   </div>
-                  <div
-                    className={`text-[13px] font-bold tabular-nums shrink-0 ${
-                      tx.kind === 'reversed_void'
-                        ? 'line-through text-[#94A3B8]'
+                  <div className="text-right shrink-0">
+                    <div
+                      className={`text-[13px] font-bold tabular-nums ${
+                        tx.kind === 'reversed_void'
+                          ? 'line-through text-[#94A3B8]'
+                          : tx.kind === 'income'
+                            ? 'text-[#059669]'
+                            : 'text-[#DC2626]'
+                      }`}
+                    >
+                      {tx.kind === 'reversed_void'
+                        ? formatDisplayINR(tx.signedAmountRupees, privacyMode)
                         : tx.kind === 'income'
-                          ? 'text-[#059669]'
-                          : 'text-[#DC2626]'
-                    }`}
-                  >
-                    {tx.kind === 'reversed_void'
-                      ? formatDisplayINR(tx.signedAmountRupees, privacyMode)
-                      : tx.kind === 'income'
-                        ? formatDisplayINR(tx.signedAmountRupees, privacyMode, { showPlus: true })
-                        : formatDisplayINR(tx.signedAmountRupees, privacyMode)}
+                          ? formatDisplayINR(tx.signedAmountRupees, privacyMode, { showPlus: true })
+                          : formatDisplayINR(tx.signedAmountRupees, privacyMode)}
+                    </div>
+                    <div className="text-[10.5px] text-[#64748B] tabular-nums">
+                      {tx.gstApplicable
+                        ? `Excl. GST ${formatDisplayINR(Math.abs(tx.signedWithoutGstRupees), privacyMode)} · ${tx.gstRate}%`
+                        : 'Without GST'}
+                    </div>
                   </div>
                 </div>
               ))

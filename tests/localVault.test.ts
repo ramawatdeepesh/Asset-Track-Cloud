@@ -157,8 +157,18 @@ test('Encrypted local vault supports full estate/unit/tenant/payment/reversal/ex
   const agreementFile = new File(['agreement-pdf'], 'agreement.pdf', { type: 'application/pdf' });
   const idProofFile = new File(['id-proof-png'], 'aadhaar.png', { type: 'image/png' });
 
-  // Move in 16 Nov 2026 (30-day month -> 15 occupied days -> 50% of 42,000 = 21,000 + 3,000 maint = 24,000)
+  // Move in on the 16th of the current calendar month so mid-month proration is always exercised
   // Security deposit 2,00,000 is excluded from due calculation
+  const nowDate = new Date();
+  const curYear = nowDate.getFullYear();
+  const curMonthNum = nowDate.getMonth() + 1;
+  const daysInCurMonth = new Date(curYear, curMonthNum, 0).getDate();
+  const midMonthIso = `${curYear}-${String(curMonthNum).padStart(2, '0')}-16`;
+  const nextYearLeaseEndIso = `${curYear + 1}-${String(curMonthNum).padStart(2, '0')}-15`;
+  const occupiedDays = daysInCurMonth - 16 + 1;
+  const expectedProratedRent = Math.round((42000 * occupiedDays) / daysInCurMonth);
+  const expectedTotalDue = expectedProratedRent + 3000;
+
   await onboardLocalTenant({
     unit: snap.units[0],
     name: 'Rohan Mehta',
@@ -168,8 +178,8 @@ test('Encrypted local vault supports full estate/unit/tenant/payment/reversal/ex
     occupation: 'Product Architect',
     monthlyRent: 42000,
     securityDeposit: 200000,
-    leaseStart: '2026-11-16',
-    leaseEnd: '2027-10-31',
+    leaseStart: midMonthIso,
+    leaseEnd: nextYearLeaseEndIso,
     escalationPercent: 5,
     agreementFile,
     idProofFile,
@@ -182,7 +192,7 @@ test('Encrypted local vault supports full estate/unit/tenant/payment/reversal/ex
   assert.equal(snap.tenants[0].agreementFileName, 'agreement.pdf');
   assert.ok(snap.tenants[0].idProofDocId);
   assert.equal(snap.tenants[0].idProofFileName, 'aadhaar.png');
-  assert.equal(snap.obligations[0].amountDue, 24000);
+  assert.equal(snap.obligations[0].amountDue, expectedTotalDue);
   assert.equal(snap.obligations[0].isProrated, true);
 
   const agreementDoc = await getLocalReceiptDocument(snap.tenants[0].agreementDocId!);
@@ -213,18 +223,18 @@ test('Encrypted local vault supports full estate/unit/tenant/payment/reversal/ex
     tenantId: snap.tenants[0].id,
     leaseId: snap.units[0].activeLeaseId || 'lease_1',
     obligationId: snap.obligations[0]?.id,
-    rentRupees: 21000,
+    rentRupees: expectedProratedRent,
     utilityRupees: 3000,
     mode: 'UPI',
     referenceId: 'UTR991122',
     notes: 'Prorated rent',
     submissionId: 'sub_test_1',
-    paidOnDate: '2026-11-16',
+    paidOnDate: midMonthIso,
   });
 
   snap = await loadLocalVaultSnapshot();
   assert.equal(snap.ledger.length, 1);
-  assert.equal(snap.obligations[0].amountReceived, 24000);
+  assert.equal(snap.obligations[0].amountReceived, expectedTotalDue);
   assert.equal(snap.obligations[0].balance, 0);
 
   await reverseLocalPayment({

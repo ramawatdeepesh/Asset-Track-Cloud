@@ -25,6 +25,10 @@ import {
   numberToIndianWords,
 } from '../src/utils/receiptPdf.ts';
 import {
+  formatGoogleSignInError,
+  isFirebasePendingPromiseAssertion,
+} from '../src/utils/firebaseAuthErrors.ts';
+import {
   normalizeToIndianMobileDigits,
   parseVCardContact,
   selectBestPhoneNumber,
@@ -82,10 +86,28 @@ import {
   AssetTrackLicenseService,
   LIFETIME_PRODUCT_ID,
 } from '../src/server/licenseService.ts';
+import {
+  buildScopedAuditHistory,
+  calculateGstBreakdown,
+  entryHasGst,
+  formatGstinInput,
+  getEntryGstAmount,
+  getEntryWithGstAmount,
+  getEntryWithoutGstAmount,
+  isValidGstin,
+  matchesGstFilter,
+  normalizeGstCalculationMode,
+  normalizeGstRate,
+  parseEscalationPercent,
+  sanitizeEscalationInput,
+  splitTaxablePaymentComponents,
+} from '../src/utils/gst.ts';
 import { filterTenantsByQuery } from '../src/utils/tenantSearch.ts';
 import type {
+  ActivityAuditRecord,
   LedgerEntry,
   Property,
+  ReminderLogEntry,
   RentObligation,
   Tenant,
   Unit,
@@ -1863,4 +1885,621 @@ test('QA-MOD-17: Contact picker normalizes Indian phone formats, prioritizes mob
   assert.equal(parsed.phoneDigits, '9980112345');
   assert.equal(parsed.email, 'rohan.sharma@example.com');
 });
+
+/* ============================================================================
+ * QA-MOD-18: GST DROPDOWN, INDIAN GSTIN VALIDATION, RECONCILIATION & REPORTS
+ * ========================================================================== */
+test('QA-MOD-18: GST calculations, Indian GSTIN validation, obligation reconciliation without false overpayment, Monthly Books With/Without GST columns, and Receipt PDF GST breakdown', () => {
+  // 1. Indian GSTIN formatting & validation
+  assert.equal(formatGstinInput(' 29aabcu-9603r1zm '), '29AABCU9603R1ZM');
+  assert.equal(isValidGstin('29AABCU9603R1ZM'), true);
+  assert.equal(isValidGstin('27AAPFU0939F1ZV'), true);
+  assert.equal(isValidGstin('INVALID123'), false);
+  assert.equal(isValidGstin('29AABCU9603R1AM'), false); // 14th char must be 'Z'
+
+  // 2. GST rate normalization & slab math (0%, 5%, 12%, 18%, 28%)
+  assert.equal(normalizeGstRate(18), 18);
+  assert.equal(normalizeGstRate('12'), 12);
+  assert.equal(normalizeGstRate(99), 0);
+
+  const gst0 = calculateGstBreakdown(50000, 0);
+  assert.equal(gst0.gstApplicable, false);
+  assert.equal(gst0.gstAmount, 0);
+  assert.equal(gst0.totalWithGst, 50000);
+
+  const gst18 = calculateGstBreakdown(50000, 18);
+  assert.equal(gst18.gstApplicable, true);
+  assert.equal(gst18.baseAmountWithoutGst, 50000);
+  assert.equal(gst18.gstAmount, 9000);
+  assert.equal(gst18.cgstAmount, 4500);
+  assert.equal(gst18.sgstAmount, 4500);
+  assert.equal(gst18.totalWithGst, 59000);
+
+  // Odd GST rounding preserves cgst + sgst === gstAmount
+  const gst5Odd = calculateGstBreakdown(1001, 5);
+  assert.equal(gst5Odd.gstAmount, 50);
+  assert.equal(gst5Odd.cgstAmount + gst5Odd.sgstAmount, gst5Odd.gstAmount);
+
+  // 3. Obligation reconciliation with 18% GST MUST NOT create phantom overpayment credit
+  const commercialOb = buildRentObligationFromLease({
+    id: 'ob_comm_2026-11',
+    propertyId: 'p_comm',
+    unitId: 'u_comm',
+    leaseId: 'l_comm',
+    tenantId: 't_comm',
+    billingCycle: '2026-11',
+    dueDayOfMonth: 5,
+    monthlyRentRupees: 50000,
+    maintenanceRupees: 0,
+    utilityShareRupees: 0,
+    referenceDateIso: '2026-11-03',
+  });
+  const gstRentEntry: LedgerEntry = {
+    id: 'pay_gst_1',
+    unitId: 'u_comm',
+    propertyId: 'p_comm',
+    tenantId: 't_comm',
+    tenantName: 'Apex Retail LLP',
+    billingCycle: 'Nov 2026',
+    billingCycleIso: '2026-11',
+    date: '2026-11-04',
+    entryType: 'Rent & Utility',
+    rentAmount: 50000,
+    utilityAmount: 0,
+    totalAmount: 59000,
+    gstApplicable: true,
+    gstRate: 18,
+    gstAmount: 9000,
+    mode: 'Bank Transfer',
+    referenceId: 'UTR-GST-01',
+    status: 'paid',
+    notes: 'Commercial shop rent + 18% GST',
+    entryKind: 'payment',
+    receiptStatus: 'posted',
+    obligationId: commercialOb.id,
+  };
+  const nonGstRentEntry: LedgerEntry = {
+    id: 'pay_nogst_1',
+    unitId: 'u_res',
+    propertyId: 'p_comm',
+    tenantId: 't_res',
+    tenantName: 'Neha Rao',
+    billingCycle: 'Nov 2026',
+    billingCycleIso: '2026-11',
+    date: '2026-11-04',
+    entryType: 'Rent & Utility',
+    rentAmount: 25000,
+    utilityAmount: 0,
+    totalAmount: 25000,
+    gstApplicable: false,
+    gstRate: 0,
+    gstAmount: 0,
+    mode: 'UPI',
+    referenceId: 'UTR-RES-01',
+    status: 'paid',
+    notes: 'Residential flat rent',
+    entryKind: 'payment',
+    receiptStatus: 'posted',
+  };
+
+  assert.equal(entryHasGst(gstRentEntry), true);
+  assert.equal(entryHasGst(nonGstRentEntry), false);
+  assert.equal(getEntryWithoutGstAmount(gstRentEntry), 50000);
+  assert.equal(getEntryGstAmount(gstRentEntry), 9000);
+  assert.equal(getEntryWithGstAmount(gstRentEntry), 59000);
+  assert.equal(matchesGstFilter(gstRentEntry, 'with_gst'), true);
+  assert.equal(matchesGstFilter(gstRentEntry, 'without_gst'), false);
+  assert.equal(matchesGstFilter(nonGstRentEntry, 'without_gst'), true);
+
+  const { obligation: reconciledComm } = reconcileObligationWithPayments({
+    obligation: commercialOb,
+    entries: [gstRentEntry],
+    referenceDateIso: '2026-11-04',
+  });
+  assert.equal(reconciledComm.amountReceived, 50000);
+  assert.equal(reconciledComm.balance, 0);
+  assert.equal(reconciledComm.overpaymentCredit, 0);
+  assert.equal(reconciledComm.obligationStatus, 'paid');
+
+  // 4. Monthly Bookkeeping Report GST filter + CSV With GST & Without GST columns
+  const prop: Property = {
+    id: 'p_comm',
+    name: 'Indiranagar Plaza',
+    locality: 'Indiranagar',
+    address: '100ft Rd, Bengaluru',
+    city: 'Bengaluru',
+    imageUrl: '',
+    propertyType: 'Mixed-Use',
+  };
+  const units: Unit[] = [
+    {
+      id: 'u_comm',
+      propertyId: 'p_comm',
+      unitCode: 'SH-01',
+      title: 'Shop 01',
+      monthlyRent: 50000,
+      monthlyMaintenance: 0,
+      securityDeposit: 200000,
+      dueDayOfMonth: 5,
+      status: 'paid',
+      tenantId: 't_comm',
+      meterNumber: 'M-SH1',
+      utilityPending: 0,
+    },
+    {
+      id: 'u_res',
+      propertyId: 'p_comm',
+      unitCode: 'FL-101',
+      title: 'Flat 101',
+      monthlyRent: 25000,
+      monthlyMaintenance: 0,
+      securityDeposit: 75000,
+      dueDayOfMonth: 5,
+      status: 'paid',
+      tenantId: 't_res',
+      meterNumber: 'M-FL1',
+      utilityPending: 0,
+    },
+  ];
+  const reportAll = buildMonthlyBookkeepingReport({
+    monthIso: '2026-11',
+    propertyId: 'all',
+    gstFilter: 'all',
+    landlordProfile: {
+      name: 'Vikram Estates',
+      upiId: 'vikram@icici',
+      gstin: '29AABCU9603R1ZM',
+      gstLegalName: 'Vikram Commercial Spaces Pvt Ltd',
+      defaultGstRate: 18,
+    },
+    properties: [prop],
+    units,
+    tenants: [],
+    obligations: [reconciledComm],
+    ledger: [gstRentEntry, nonGstRentEntry],
+    currentCycleIso: '2026-11',
+  });
+  assert.equal(reportAll.summary.collectedRentRupees, 84000);
+  assert.equal(reportAll.summary.collectedWithoutGstRupees, 75000);
+  assert.equal(reportAll.summary.collectedGstRupees, 9000);
+  assert.equal(reportAll.gstin, '29AABCU9603R1ZM');
+
+  const csvAll = buildMonthlyBookkeepingCsv(reportAll);
+  assert.ok(csvAll.includes('Without GST (INR)'));
+  assert.ok(csvAll.includes('GST Amount (INR)'));
+  assert.ok(csvAll.includes('With GST Total (INR)'));
+  assert.ok(csvAll.includes('29AABCU9603R1ZM'));
+
+  const reportGstOnly = buildMonthlyBookkeepingReport({
+    monthIso: '2026-11',
+    propertyId: 'all',
+    gstFilter: 'with_gst',
+    landlordProfile: { name: 'Vikram Estates', upiId: 'vikram@icici', gstin: '29AABCU9603R1ZM' },
+    properties: [prop],
+    units,
+    tenants: [],
+    obligations: [reconciledComm],
+    ledger: [gstRentEntry, nonGstRentEntry],
+    currentCycleIso: '2026-11',
+  });
+  assert.equal(reportGstOnly.transactions.length, 1);
+  assert.equal(reportGstOnly.summary.collectedRentRupees, 59000);
+  assert.equal(reportGstOnly.summary.collectedWithoutGstRupees, 50000);
+  assert.equal(reportGstOnly.summary.collectedGstRupees, 9000);
+
+  // 5. Receipt PDF prints Landlord GSTIN, Trade Name, Taxable Value (Without GST), CGST & SGST
+  const gstPdfText = extractPdfAsciiText(
+    buildRentReceiptPdfDoc({
+      entry: gstRentEntry,
+      unit: units[0],
+      property: prop,
+      tenant: null,
+      landlordProfile: {
+        name: 'Vikram Estates',
+        upiId: 'vikram@icici',
+        gstin: '29AABCU9603R1ZM',
+        gstLegalName: 'Vikram Commercial Spaces Pvt Ltd',
+      },
+    })
+  );
+  assert.ok(gstPdfText.includes('GSTIN: 29AABCU9603R1ZM'));
+  assert.ok(gstPdfText.includes('Taxable Value (Without GST)'));
+  assert.ok(gstPdfText.includes('CGST @ 9%'));
+  assert.ok(gstPdfText.includes('SGST @ 9%'));
+  assert.ok(gstPdfText.includes('Rs. 59,000'));
+});
+
+/* ============================================================================
+ * QA-MOD-19: YEARLY INCREMENT LEADING-ZERO DEFECT FIX
+ * ========================================================================== */
+test('QA-MOD-19: sanitizeEscalationInput & parseEscalationPercent eliminate leading-zero bug while preserving decimals and 0%', () => {
+  // Clearing field produces empty string (never forces "0")
+  assert.equal(sanitizeEscalationInput(''), '');
+  // Typing after "0" strips the stray leading zero (05 -> 5, 010 -> 10, 0007 -> 7)
+  assert.equal(sanitizeEscalationInput('05'), '5');
+  assert.equal(sanitizeEscalationInput('010'), '10');
+  assert.equal(sanitizeEscalationInput('0007'), '7');
+  // Explicit zero and decimal fractions remain valid
+  assert.equal(sanitizeEscalationInput('0'), '0');
+  assert.equal(sanitizeEscalationInput('0.5'), '0.5');
+  assert.equal(sanitizeEscalationInput('7.5'), '7.5');
+  assert.equal(sanitizeEscalationInput('07.55'), '7.55');
+  // Strips non-numeric chars and clamps > 100
+  assert.equal(sanitizeEscalationInput('abc12.5%'), '12.5');
+  assert.equal(sanitizeEscalationInput('150'), '100');
+
+  assert.equal(parseEscalationPercent(''), 0);
+  assert.equal(parseEscalationPercent('0'), 0);
+  assert.equal(parseEscalationPercent('10'), 10);
+  assert.equal(parseEscalationPercent('7.5'), 7.5);
+  assert.equal(parseEscalationPercent('120', 100), 100);
+});
+
+/* ============================================================================
+ * QA-MOD-20: TENANT MOVE-IN DATE MODIFICATION & PRORATION RECALCULATION
+ * ========================================================================== */
+test('QA-MOD-20: Modifying tenant leaseStart date mid-month accurately recalculates proration', () => {
+  const fullMonth = calculateProratedRentForMoveIn({
+    monthlyRentRupees: 30000,
+    billingCycle: '2026-11',
+    leaseStartIso: '2026-11-01',
+  });
+  assert.equal(fullMonth.isProrated, false);
+  assert.equal(fullMonth.effectiveRentRupees, 30000);
+
+  // Landlord updates tenant leaseStart from Nov 1 to Nov 16 -> 15 active days out of 30 = ₹15,000
+  const updatedMidMonth = calculateProratedRentForMoveIn({
+    monthlyRentRupees: 30000,
+    billingCycle: '2026-11',
+    leaseStartIso: '2026-11-16',
+  });
+  assert.equal(updatedMidMonth.isProrated, true);
+  assert.equal(updatedMidMonth.occupiedDays, 15);
+  assert.equal(updatedMidMonth.totalDaysInCycle, 30);
+  assert.equal(updatedMidMonth.effectiveRentRupees, 15000);
+});
+
+/* ============================================================================
+ * QA-MOD-21: PROPERTY & UNIT AUDIT HISTORY SCOPING
+ * ========================================================================== */
+test('QA-MOD-21: buildScopedAuditHistory isolates property-level and unit-level audit trails cleanly', () => {
+  const units: Unit[] = [
+    {
+      id: 'u1',
+      propertyId: 'p1',
+      unitCode: 'A-101',
+      title: 'Flat A-101',
+      monthlyRent: 25000,
+      monthlyMaintenance: 0,
+      securityDeposit: 50000,
+      dueDayOfMonth: 5,
+      status: 'paid',
+      tenantId: 't1',
+      meterNumber: 'M1',
+      utilityPending: 0,
+    },
+    {
+      id: 'u2',
+      propertyId: 'p1',
+      unitCode: 'A-102',
+      title: 'Flat A-102',
+      monthlyRent: 28000,
+      monthlyMaintenance: 0,
+      securityDeposit: 56000,
+      dueDayOfMonth: 5,
+      status: 'vacant',
+      tenantId: null,
+      meterNumber: 'M2',
+      utilityPending: 0,
+    },
+    {
+      id: 'u3',
+      propertyId: 'p2',
+      unitCode: 'B-201',
+      title: 'Shop B-201',
+      monthlyRent: 40000,
+      monthlyMaintenance: 0,
+      securityDeposit: 120000,
+      dueDayOfMonth: 5,
+      status: 'paid',
+      tenantId: 't3',
+      meterNumber: 'M3',
+      utilityPending: 0,
+    },
+  ];
+  const tenants: Tenant[] = [
+    {
+      id: 't1',
+      unitId: 'u1',
+      name: 'Rohan',
+      phone: '9876543210',
+      email: '',
+      panNumber: '',
+      occupation: '',
+      leaseStart: '2026-01-01',
+      leaseEnd: '2026-12-31',
+      escalationPercent: 5,
+    },
+    {
+      id: 't3',
+      unitId: 'u3',
+      name: 'Meera',
+      phone: '9988776655',
+      email: '',
+      panNumber: '',
+      occupation: '',
+      leaseStart: '2026-01-01',
+      leaseEnd: '2026-12-31',
+      escalationPercent: 10,
+    },
+  ];
+  const ledger: LedgerEntry[] = [
+    {
+      id: 'pay_u1',
+      unitId: 'u1',
+      propertyId: 'p1',
+      tenantId: 't1',
+      tenantName: 'Rohan',
+      billingCycle: 'Nov 2026',
+      billingCycleIso: '2026-11',
+      date: '2026-11-04',
+      entryType: 'Rent & Utility',
+      rentAmount: 25000,
+      utilityAmount: 0,
+      totalAmount: 25000,
+      mode: 'UPI',
+      referenceId: 'UTR-U1',
+      status: 'paid',
+      notes: '',
+      entryKind: 'payment',
+      receiptStatus: 'posted',
+    },
+    {
+      id: 'pay_u3',
+      unitId: 'u3',
+      propertyId: 'p2',
+      tenantId: 't3',
+      tenantName: 'Meera',
+      billingCycle: 'Nov 2026',
+      billingCycleIso: '2026-11',
+      date: '2026-11-05',
+      entryType: 'Rent & Utility',
+      rentAmount: 40000,
+      utilityAmount: 0,
+      totalAmount: 47200,
+      gstApplicable: true,
+      gstRate: 18,
+      gstAmount: 7200,
+      mode: 'Bank Transfer',
+      referenceId: 'UTR-U3',
+      status: 'paid',
+      notes: '',
+      entryKind: 'payment',
+      receiptStatus: 'posted',
+    },
+  ];
+  const activityEvents: ActivityAuditRecord[] = [
+    {
+      id: 'ev_prop1',
+      createdAtIso: '2026-11-01T08:00:00.000Z',
+      actorUid: 'owner_1',
+      action: 'property.created',
+      targetType: 'property',
+      targetId: 'p1',
+      propertyId: 'p1',
+      summary: 'Created property Emerald Heights',
+    },
+    {
+      id: 'ev_u1_pay',
+      createdAtIso: '2026-11-04T09:00:00.000Z',
+      actorUid: 'owner_1',
+      action: 'payment.recorded',
+      targetType: 'payment',
+      targetId: 'pay_u1',
+      propertyId: 'p1',
+      unitId: 'u1',
+      summary: 'Recorded ₹25,000 for A-101',
+    },
+    {
+      id: 'ev_u2_edit',
+      createdAtIso: '2026-11-04T10:00:00.000Z',
+      actorUid: 'owner_1',
+      action: 'unit.updated',
+      targetType: 'unit',
+      targetId: 'u2',
+      propertyId: 'p1',
+      unitId: 'u2',
+      summary: 'Updated unit A-102 asking rent',
+    },
+    {
+      id: 'ev_u3_pay',
+      createdAtIso: '2026-11-05T11:00:00.000Z',
+      actorUid: 'owner_1',
+      action: 'payment.recorded',
+      targetType: 'payment',
+      targetId: 'pay_u3',
+      propertyId: 'p2',
+      unitId: 'u3',
+      summary: 'Recorded ₹47,200 (incl. 18% GST) for B-201',
+    },
+  ];
+  const reminderLogs: ReminderLogEntry[] = [
+    {
+      id: 'rem_u1',
+      unitId: 'u1',
+      tenantId: 't1',
+      selectedPhoneE164: '+919876543210',
+      contactLabel: 'WhatsApp',
+      messagePreview: 'Rent reminder for A-101',
+      reportedAtIso: '2026-11-03T12:00:00.000Z',
+      status: 'user_reported',
+    },
+  ];
+
+  // Property p1 scope: includes p1 property event, u1 payment, u2 update, and u1 reminder — NEVER p2/u3!
+  const p1History = buildScopedAuditHistory({
+    scope: { type: 'property', propertyId: 'p1' },
+    activityEvents,
+    reminderLogs,
+    ledger,
+    units,
+    tenants,
+  });
+  assert.deepEqual(
+    p1History.ledgerEntries.map((e) => e.id),
+    ['pay_u1']
+  );
+  assert.ok(p1History.historyEvents.some((e) => e.id === 'ev_prop1'));
+  assert.ok(p1History.historyEvents.some((e) => e.id === 'ev_u1_pay'));
+  assert.ok(p1History.historyEvents.some((e) => e.id === 'ev_u2_edit'));
+  assert.ok(p1History.historyEvents.some((e) => e.id === 'rem_rem_u1'));
+  assert.ok(!p1History.historyEvents.some((e) => e.id === 'ev_u3_pay'));
+
+  // Unit u1 scope: includes u1 payment + u1 reminder — excludes u2, p1 property creation, and u3!
+  const u1History = buildScopedAuditHistory({
+    scope: { type: 'unit', unitId: 'u1', propertyId: 'p1', unitCode: 'A-101' },
+    activityEvents,
+    reminderLogs,
+    ledger,
+    units,
+    tenants,
+  });
+  assert.deepEqual(
+    u1History.ledgerEntries.map((e) => e.id),
+    ['pay_u1']
+  );
+  assert.deepEqual(
+    u1History.historyEvents.map((e) => e.id),
+    ['ev_u1_pay', 'rem_rem_u1']
+  );
+});
+
+test('QA-MOD-22: Inclusive vs Exclusive GST calculations, zero rounding drift, and taxable payment splitting', () => {
+  assert.equal(normalizeGstCalculationMode('inclusive'), 'inclusive');
+  assert.equal(normalizeGstCalculationMode('exclusive'), 'exclusive');
+  assert.equal(normalizeGstCalculationMode(undefined), 'exclusive');
+  assert.equal(normalizeGstCalculationMode('bogus'), 'exclusive');
+
+  // 1. Exclusive GST: ₹50,000 + 18% GST -> ₹50,000 base, ₹9,000 GST, ₹59,000 total
+  const excl = calculateGstBreakdown(50000, 18, 'exclusive');
+  assert.equal(excl.gstMode, 'exclusive');
+  assert.equal(excl.baseAmountWithoutGst, 50000);
+  assert.equal(excl.gstAmount, 9000);
+  assert.equal(excl.cgstAmount, 4500);
+  assert.equal(excl.sgstAmount, 4500);
+  assert.equal(excl.totalWithGst, 59000);
+
+  // 2. Inclusive GST: ₹59,000 incl. 18% GST -> ₹50,000 base, ₹9,000 GST, ₹59,000 total
+  const inclExact = calculateGstBreakdown(59000, 18, 'inclusive');
+  assert.equal(inclExact.gstMode, 'inclusive');
+  assert.equal(inclExact.baseAmountWithoutGst, 50000);
+  assert.equal(inclExact.gstAmount, 9000);
+  assert.equal(inclExact.cgstAmount, 4500);
+  assert.equal(inclExact.sgstAmount, 4500);
+  assert.equal(inclExact.totalWithGst, 59000);
+
+  // 3. Inclusive GST with non-round amount (₹10,000 incl. 18% GST) preserves base + gst === total
+  const inclOdd = calculateGstBreakdown(10000, 18, 'inclusive');
+  assert.equal(inclOdd.totalWithGst, 10000);
+  assert.equal(inclOdd.baseAmountWithoutGst, 8475);
+  assert.equal(inclOdd.gstAmount, 1525);
+  assert.equal(inclOdd.baseAmountWithoutGst + inclOdd.gstAmount, inclOdd.totalWithGst);
+  assert.equal(inclOdd.cgstAmount + inclOdd.sgstAmount, inclOdd.gstAmount);
+
+  // 4. Split taxable payment components in inclusive mode & verify obligation settles cleanly to ₹0
+  const splitIncl = splitTaxablePaymentComponents({
+    rentInput: 59000,
+    utilityInput: 5900,
+    gstRate: 18,
+    gstMode: 'inclusive',
+  });
+  assert.equal(splitIncl.taxableRent, 50000);
+  assert.equal(splitIncl.taxableUtility, 5000);
+  assert.equal(splitIncl.breakdown.baseAmountWithoutGst, 55000);
+  assert.equal(splitIncl.breakdown.gstAmount, 9900);
+  assert.equal(splitIncl.breakdown.totalWithGst, 64900);
+  assert.equal(
+    splitIncl.taxableRent + splitIncl.taxableUtility + splitIncl.breakdown.gstAmount,
+    splitIncl.breakdown.totalWithGst
+  );
+
+  const ob = buildRentObligationFromLease({
+    id: 'ob_incl_test',
+    propertyId: 'p1',
+    unitId: 'u1',
+    leaseId: 'l1',
+    tenantId: 't1',
+    billingCycle: '2026-12',
+    dueDayOfMonth: 5,
+    monthlyRentRupees: 50000,
+    maintenanceRupees: 0,
+    utilityShareRupees: 5000,
+    leaseStartIso: '2026-01-01',
+    referenceDateIso: '2026-12-03',
+  });
+  const reconciled = reconcileObligationWithPayments({
+    obligation: ob,
+    entries: [
+      {
+        id: 'pay_incl_1',
+        unitId: 'u1',
+        propertyId: 'p1',
+        tenantId: 't1',
+        tenantName: 'Meera',
+        billingCycle: 'Dec 2026',
+        billingCycleIso: '2026-12',
+        date: '2026-12-03',
+        entryType: 'Rent & Utility',
+        rentAmount: splitIncl.taxableRent,
+        utilityAmount: splitIncl.taxableUtility,
+        totalAmount: splitIncl.breakdown.totalWithGst,
+        gstApplicable: splitIncl.breakdown.gstApplicable,
+        gstRate: splitIncl.breakdown.gstRate,
+        gstAmount: splitIncl.breakdown.gstAmount,
+        mode: 'UPI',
+        referenceId: 'UTR-INCL-1',
+        status: 'paid',
+        entryKind: 'payment',
+        receiptStatus: 'posted',
+        obligationId: ob.id,
+      },
+    ],
+    referenceDateIso: '2026-12-03',
+  });
+  assert.equal(reconciled.obligation.amountReceived, 55000);
+  assert.equal(reconciled.obligation.balance, 0);
+  assert.equal(reconciled.obligation.overpaymentCredit, 0);
+  assert.equal(reconciled.obligation.obligationStatus, 'paid');
+});
+
+/* ============================================================================
+ * QA-MOD-23: FIREBASE AUTH POPUP PENDING PROMISE ASSERTION GUARD
+ * ========================================================================== */
+test('QA-MOD-23: Firebase Auth Pending promise assertion detection and error normalization', () => {
+  const sdkAssertion = new Error(
+    '@firebase/auth: Auth (13.4.0): INTERNAL ASSERTION FAILED: Pending promise was never set'
+  );
+  assert.equal(isFirebasePendingPromiseAssertion(sdkAssertion), true);
+  assert.equal(
+    isFirebasePendingPromiseAssertion('INTERNAL ASSERTION FAILED: Pending promise was never set'),
+    true
+  );
+  assert.equal(isFirebasePendingPromiseAssertion(new Error('Network offline')), false);
+  assert.equal(isFirebasePendingPromiseAssertion(null), false);
+
+  assert.equal(formatGoogleSignInError({ code: 'auth/popup-closed-by-user' }), null);
+  assert.equal(formatGoogleSignInError({ code: 'auth/cancelled-popup-request' }), null);
+  assert.match(formatGoogleSignInError(sdkAssertion) ?? '', /interrupted before completing/i);
+  assert.match(
+    formatGoogleSignInError({ code: 'auth/popup-blocked' }) ?? '',
+    /blocked the Google sign-in popup/i
+  );
+  assert.match(
+    formatGoogleSignInError({ code: 'auth/unauthorized-domain' }) ?? '',
+    /Authorized Domains/i
+  );
+});
+
+
+
 

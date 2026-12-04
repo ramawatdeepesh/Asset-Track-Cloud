@@ -13,6 +13,7 @@ import {
   Search,
 } from 'lucide-react';
 import {
+  GstFilterMode,
   LedgerEntry,
   Property,
   RentObligation,
@@ -20,6 +21,14 @@ import {
   Unit,
 } from '../types/assetTrack';
 import { formatDisplayINR, formatIndianDate } from '../utils/formatters';
+import {
+  entryHasGst,
+  getEntryGstAmount,
+  getEntryWithGstAmount,
+  getEntryWithoutGstAmount,
+  GST_FILTER_OPTIONS,
+  matchesGstFilter,
+} from '../utils/gst';
 import {
   formatBillingCycleLabel,
   shiftBillingCycle,
@@ -85,6 +94,8 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
   const [search, setSearch] = useState('');
   const [internalStatusFilter, setInternalStatusFilter] = useState<LedgerFilter>('all');
   const [internalMonth, setInternalMonth] = useState<string>('all');
+  const [gstFilter, setGstFilter] = useState<GstFilterMode>('all');
+  const [gstColumnView, setGstColumnView] = useState<'both' | 'with_gst' | 'without_gst'>('both');
   const [reversingId, setReversingId] = useState<string | null>(null);
   const [reverseReason, setReverseReason] = useState('');
   const [isReversing, setIsReversing] = useState(false);
@@ -162,6 +173,7 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
     return monthScopedLedger
       .filter((entry) => {
         if (statusFilter !== 'all' && entry.status !== statusFilter) return false;
+        if (!matchesGstFilter(entry, gstFilter)) return false;
         if (!q) return true;
         const unit = unitMap.get(entry.unitId);
         const prop = propertyMap.get(entry.propertyId);
@@ -183,26 +195,37 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
         if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status];
         return b.date.localeCompare(a.date);
       });
-  }, [monthScopedLedger, search, statusFilter, unitMap, propertyMap]);
+  }, [monthScopedLedger, search, statusFilter, gstFilter, unitMap, propertyMap]);
 
   const summary = useMemo(() => {
-    const settledInflow = monthScopedLedger
-      .filter(
-        (l) =>
-          l.status === 'paid' &&
-          l.entryType !== 'Maintenance Expense' &&
-          l.entryType !== 'Utility Bill' &&
-          l.entryKind !== 'reversal' &&
-          l.receiptStatus !== 'reversed' &&
-          l.totalAmount > 0
-      )
-      .reduce((s, l) => s + l.totalAmount, 0);
+    const gstScoped = monthScopedLedger.filter((l) => matchesGstFilter(l, gstFilter));
+    const settledEntries = gstScoped.filter(
+      (l) =>
+        l.status === 'paid' &&
+        l.entryType !== 'Maintenance Expense' &&
+        l.entryType !== 'Utility Bill' &&
+        l.entryKind !== 'reversal' &&
+        l.receiptStatus !== 'reversed' &&
+        l.totalAmount > 0
+    );
+    const settledInflow = settledEntries.reduce((s, l) => s + getEntryWithGstAmount(l), 0);
+    const settledWithoutGst = settledEntries.reduce((s, l) => s + getEntryWithoutGstAmount(l), 0);
+    const settledGst = settledEntries.reduce((s, l) => s + getEntryGstAmount(l), 0);
     const pendingInflow = monthScopedObligations.reduce((s, o) => s + o.balance, 0);
-    const expensesOutflow = monthScopedLedger
-      .filter((l) => l.entryType === 'Maintenance Expense' || l.entryType === 'Utility Bill')
-      .reduce((s, l) => s + l.totalAmount, 0);
-    return { settledInflow, pendingInflow, expensesOutflow };
-  }, [monthScopedLedger, monthScopedObligations]);
+    const expenseEntries = gstScoped.filter(
+      (l) => l.entryType === 'Maintenance Expense' || l.entryType === 'Utility Bill'
+    );
+    const expensesOutflow = expenseEntries.reduce((s, l) => s + getEntryWithGstAmount(l), 0);
+    const expensesWithoutGst = expenseEntries.reduce((s, l) => s + getEntryWithoutGstAmount(l), 0);
+    return {
+      settledInflow,
+      settledWithoutGst,
+      settledGst,
+      pendingInflow,
+      expensesOutflow,
+      expensesWithoutGst,
+    };
+  }, [monthScopedLedger, monthScopedObligations, gstFilter]);
 
   const handleStepMonth = (dir: -1 | 1) => {
     if (monthFilter === 'all') {
@@ -228,7 +251,11 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
       'Category',
       'Rent (INR)',
       'Utility/Maint (INR)',
-      'Total (INR)',
+      'GST Status',
+      'GST Rate (%)',
+      'Without GST (INR)',
+      'GST Amount (INR)',
+      'With GST Total (INR)',
       'Mode',
       'Reference',
       'Status',
@@ -239,6 +266,7 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
         entry.vendorCategory === 'Other' && entry.vendorCategoryComments
           ? `Other (${entry.vendorCategoryComments})`
           : entry.vendorCategory || '';
+      const hasGst = entryHasGst(entry);
       return [
         entry.date,
         entry.billingCycle,
@@ -248,7 +276,11 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
         categoryLabel,
         entry.rentAmount,
         entry.utilityAmount,
-        entry.totalAmount,
+        hasGst ? 'With GST' : 'Without GST',
+        entry.gstRate ?? 0,
+        getEntryWithoutGstAmount(entry),
+        getEntryGstAmount(entry),
+        getEntryWithGstAmount(entry),
         entry.mode,
         entry.referenceId,
         entry.receiptStatus === 'reversed' ? 'reversed' : entry.status,
@@ -257,7 +289,8 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
         .join(',');
     });
     const csv = [headers.map(sanitizeCsvCell).join(','), ...rows].join('\n');
-    const fileName = `asset-track-payments-${monthFilter === 'all' ? 'all' : monthFilter}.csv`;
+    const gstSuffix = gstFilter === 'all' ? '' : `-${gstFilter}`;
+    const fileName = `asset-track-payments-${monthFilter === 'all' ? 'all' : monthFilter}${gstSuffix}.csv`;
     try {
       await saveOrShareExportFile({
         content: csv,
@@ -361,10 +394,20 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
       {/* Summary Strip */}
       <div className="grid grid-cols-3 gap-2">
         <div className="rounded-[12px] border border-[#E2E8F0] bg-white p-3 elevation-tier-1">
-          <div className="text-[11px] font-medium text-[#475569]">Settled</div>
-          <div className="mt-0.5 text-[14px] font-bold text-[#059669] tabular-nums">
-            {formatDisplayINR(summary.settledInflow, privacyMode)}
+          <div className="text-[11px] font-medium text-[#475569]">
+            {gstColumnView === 'without_gst' ? 'Settled (Excl. GST)' : 'Settled (With GST)'}
           </div>
+          <div className="mt-0.5 text-[14px] font-bold text-[#059669] tabular-nums">
+            {formatDisplayINR(
+              gstColumnView === 'without_gst' ? summary.settledWithoutGst : summary.settledInflow,
+              privacyMode
+            )}
+          </div>
+          {summary.settledGst > 0 && (
+            <div className="mt-0.5 text-[10px] font-medium text-[#64748B] tabular-nums truncate">
+              Excl. {formatDisplayINR(summary.settledWithoutGst, privacyMode)} · GST {formatDisplayINR(summary.settledGst, privacyMode)}
+            </div>
+          )}
         </div>
         <div className="rounded-[12px] border border-[#E2E8F0] bg-white p-3 elevation-tier-1">
           <div className="text-[11px] font-medium text-[#475569]">Pending</div>
@@ -373,9 +416,14 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
           </div>
         </div>
         <div className="rounded-[12px] border border-[#E2E8F0] bg-white p-3 elevation-tier-1">
-          <div className="text-[11px] font-medium text-[#475569]">Outflows</div>
+          <div className="text-[11px] font-medium text-[#475569]">
+            {gstColumnView === 'without_gst' ? 'Outflows (Excl. GST)' : 'Outflows'}
+          </div>
           <div className="mt-0.5 text-[14px] font-bold text-[#0F172A] tabular-nums">
-            {formatDisplayINR(summary.expensesOutflow, privacyMode)}
+            {formatDisplayINR(
+              gstColumnView === 'without_gst' ? summary.expensesWithoutGst : summary.expensesOutflow,
+              privacyMode
+            )}
           </div>
         </div>
       </div>
@@ -454,6 +502,45 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
             );
           })}
         </div>
+
+        {/* GST Filter Dropdown + With GST / Without GST Column Selector */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div>
+            <label htmlFor="ledger-gst-filter" className="sr-only">
+              Filter by GST status
+            </label>
+            <select
+              id="ledger-gst-filter"
+              value={gstFilter}
+              onChange={(e) => setGstFilter(e.target.value as GstFilterMode)}
+              className="asset-input-field h-10 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12.5px] font-semibold text-[#0F172A]"
+            >
+              {GST_FILTER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  GST Filter: {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="ledger-gst-columns" className="sr-only">
+              Select GST columns display
+            </label>
+            <select
+              id="ledger-gst-columns"
+              value={gstColumnView}
+              onChange={(e) =>
+                setGstColumnView(e.target.value as 'both' | 'with_gst' | 'without_gst')
+              }
+              className="asset-input-field h-10 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12.5px] font-semibold text-[#0F172A]"
+            >
+              <option value="both">Columns: Without GST &amp; With GST</option>
+              <option value="with_gst">Column: With GST Only</option>
+              <option value="without_gst">Column: Without GST Only</option>
+            </select>
+          </div>
+        </div>
       </div>
 
       {/* Body: Error -> Loading -> Empty -> Open Dues + Ledger List */}
@@ -494,6 +581,7 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
           onAction={() => {
             setSearch('');
             setStatusFilter('all');
+            setGstFilter('all');
             setMonthFilter('all');
           }}
           icon={monthFilter !== 'all' ? <Calendar className="h-6 w-6 text-[#1D4ED8]" /> : <CheckCircle2 className="h-6 w-6" />}
@@ -563,6 +651,19 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
 
           {filteredLedger.length > 0 && (
         <div className="divide-y divide-[#EDF2F7] rounded-[16px] border border-[#E2E8F0] bg-white elevation-tier-1 overflow-hidden">
+          {/* Column Header Strip for With GST & Without GST Columns */}
+          <div className="flex items-center justify-between gap-3 bg-[#F8F9FB] px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+            <span>Entry Details</span>
+            <div className="flex items-center gap-3 text-right shrink-0">
+              {(gstColumnView === 'both' || gstColumnView === 'without_gst') && (
+                <span className="min-w-[82px]">Without GST</span>
+              )}
+              {(gstColumnView === 'both' || gstColumnView === 'with_gst') && (
+                <span className="min-w-[88px]">With GST</span>
+              )}
+            </div>
+          </div>
+
           {filteredLedger.map((entry) => {
             const unit = unitMap.get(entry.unitId);
             const obl = entry.obligationId ? obligationMap.get(entry.obligationId) : undefined;
@@ -578,6 +679,12 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
               !isExpense &&
               !isReversalEntry &&
               !isReversedOriginal;
+
+            const hasGst = entryHasGst(entry);
+            const withoutGstAmt = Math.abs(getEntryWithoutGstAmount(entry));
+            const gstAmt = Math.abs(getEntryGstAmount(entry));
+            const withGstAmt = Math.abs(getEntryWithGstAmount(entry));
+            const amountPrefix = isExpense || entry.totalAmount < 0 ? '-' : '';
 
             return (
               <div key={entry.id} className="px-4 py-3.5">
@@ -606,6 +713,11 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
                           overdueDays={unit?.overdueDays}
                         />
                       )}
+                      {hasGst && (
+                        <span className="inline-flex items-center rounded-[6px] border border-[#BFDBFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-semibold text-[#1D4ED8] tabular-nums">
+                          GST {entry.gstRate ?? 0}%
+                        </span>
+                      )}
                     </div>
                     <div className="mt-1 text-[12px] text-[#475569] tabular-nums">
                       {unit?.unitCode ?? 'Property'} · {formatIndianDate(entry.date)} · {entry.mode}
@@ -620,6 +732,9 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
                     )}
                     <div className="mt-0.5 text-[11px] text-[#64748B] tabular-nums truncate">
                       Ref: {entry.referenceId || 'Not supplied'}
+                      {hasGst
+                        ? ` · GST ${formatDisplayINR(gstAmt, privacyMode)}`
+                        : ' · No GST'}
                     </div>
                     {obl && obl.overpaymentCredit > 0 && entry.status === 'paid' && !isReversedOriginal && (
                       <div className="mt-0.5 text-[11px] font-semibold text-[#1D4ED8] tabular-nums">
@@ -644,20 +759,45 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
                   </div>
 
                   <div className="text-right shrink-0">
-                    <div
-                      className={`text-[15px] font-bold tabular-nums ${
-                        isExpense || isReversalEntry
-                          ? 'text-[#DC2626]'
-                          : isReversedOriginal
-                            ? 'line-through text-[#94A3B8]'
-                            : 'text-[#0F172A]'
-                      }`}
-                    >
-                      {isExpense
-                        ? `-${formatDisplayINR(entry.totalAmount, privacyMode)}`
-                        : entry.totalAmount < 0
-                          ? `-${formatDisplayINR(Math.abs(entry.totalAmount), privacyMode)}`
-                          : formatDisplayINR(entry.totalAmount, privacyMode)}
+                    <div className="flex items-start justify-end gap-3 tabular-nums">
+                      {(gstColumnView === 'both' || gstColumnView === 'without_gst') && (
+                        <div className="min-w-[82px]">
+                          <div className="text-[10px] font-medium text-[#64748B]">
+                            Without GST
+                          </div>
+                          <div
+                            className={`text-[14px] font-semibold ${
+                              isExpense || isReversalEntry
+                                ? 'text-[#DC2626]'
+                                : isReversedOriginal
+                                  ? 'line-through text-[#94A3B8]'
+                                  : 'text-[#334155]'
+                            }`}
+                          >
+                            {amountPrefix}
+                            {formatDisplayINR(withoutGstAmt, privacyMode)}
+                          </div>
+                        </div>
+                      )}
+                      {(gstColumnView === 'both' || gstColumnView === 'with_gst') && (
+                        <div className="min-w-[88px]">
+                          <div className="text-[10px] font-medium text-[#64748B]">
+                            With GST
+                          </div>
+                          <div
+                            className={`text-[15px] font-bold ${
+                              isExpense || isReversalEntry
+                                ? 'text-[#DC2626]'
+                                : isReversedOriginal
+                                  ? 'line-through text-[#94A3B8]'
+                                  : 'text-[#0F172A]'
+                            }`}
+                          >
+                            {amountPrefix}
+                            {formatDisplayINR(withGstAmt, privacyMode)}
+                          </div>
+                        </div>
+                      )}
                     </div>
                     <div className="mt-2 flex items-center justify-end gap-1.5">
                       {entry.status !== 'paid' && unit ? (

@@ -109,3 +109,29 @@ test('Dirty Dozen #11-#12: Full bounded array slot validation and Master Gate re
     /affectedKeys\(\)\.hasOnly\(\['consentVersion', 'consentAcceptedAtIso', 'updatedAt'\]\)/
   );
 });
+
+test('GST profile fields, tenant leaseStart edits, ledger GST sign invariants, and activity unitId are enforced', () => {
+  // Profile GST fields
+  assert.match(rulesSource, /isOptionalString\(data, 'gstin', 20\)/);
+  assert.match(rulesSource, /isOptionalString\(data, 'gstLegalName', 140\)/);
+  assert.match(rulesSource, /data\.defaultGstRate in \[0, 5, 12, 18, 28\]/);
+  // Tenant leaseStart, gstRate, and gstMode editable on update
+  assert.match(rulesSource, /'leaseStart',\s*'leaseEnd',\s*'escalationPercent',\s*'gstRate',\s*'gstMode'/);
+  assert.match(rulesSource, /data\.gstRate in \[0, 5, 12, 18, 28\]/);
+  assert.match(rulesSource, /data\.gstMode in \['exclusive', 'inclusive'\]/);
+  // Ledger GST fields & sign invariants
+  assert.match(rulesSource, /isOptionalNumber\(data, 'gstRate', 0, 28\)/);
+  assert.match(rulesSource, /data\.gstAmount >= 0/);
+  assert.match(rulesSource, /data\.gstAmount <= 0/);
+  // Activity unitId for per-unit audit log
+  assert.match(rulesSource, /isOptionalString\(data, 'unitId', 128\)/);
+  // Blueprint schema stays in sync
+  assert.ok(blueprint.entities.UserWorkspace.properties.gstin);
+  assert.ok(blueprint.entities.UserWorkspace.properties.defaultGstRate);
+  assert.ok(blueprint.entities.Tenant.properties.gstRate);
+  assert.ok(blueprint.entities.Tenant.properties.gstMode);
+  assert.ok(blueprint.entities.LedgerEntry.properties.gstRate);
+  assert.ok(blueprint.entities.LedgerEntry.properties.gstAmount);
+  assert.ok(blueprint.entities.ActivityAuditRecord.properties.unitId);
+});
+

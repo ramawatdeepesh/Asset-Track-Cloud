@@ -22,11 +22,23 @@ export type NavTab = 'home' | 'properties' | 'tenants' | 'payments' | 'more';
 
 export type CityFilter = 'All' | string;
 
+export type GstRateOption = 0 | 5 | 12 | 18 | 28;
+
+export type GstCalculationMode = 'exclusive' | 'inclusive';
+
+export type GstFilterMode = 'all' | 'with_gst' | 'without_gst';
+
 export interface LandlordProfile {
   name: string;
   upiId: string;
   /** Optional Landlord PAN for Section 10(13A) HRA Rent Receipts (required in India when annual rent > ₹1,00,000) */
   pan?: string;
+  /** Optional 15-character Indian GSTIN for GST-registered commercial / residential landlords */
+  gstin?: string;
+  /** Optional Registered Business / Trade Name displayed on GST invoices */
+  gstLegalName?: string;
+  /** Optional default GST rate pre-selected when recording payments or bills (0 = Without GST) */
+  defaultGstRate?: GstRateOption;
 }
 
 export interface CloudAttachmentDoc {
@@ -105,6 +117,10 @@ export interface Tenant {
   leaseStart: string; // YYYY-MM-DD
   leaseEnd: string;   // YYYY-MM-DD
   escalationPercent: number;
+  /** Optional GST slab applied to this tenant's rent (0 = Without GST) */
+  gstRate?: GstRateOption;
+  /** Whether entered rent/payments for this tenant exclude GST (add on top) or include GST */
+  gstMode?: GstCalculationMode;
   agreementDocId?: string;
   agreementFileName?: string;
   idProofDocId?: string;
@@ -185,6 +201,12 @@ export interface LedgerEntry {
   rentAmount: number;
   utilityAmount: number;
   totalAmount: number;
+  /** True when GST was applied to this rent receipt or expense */
+  gstApplicable?: boolean;
+  /** GST rate slab in percent (0, 5, 12, 18, 28) */
+  gstRate?: number;
+  /** Signed GST tax amount in INR (positive for payments/expenses, negative for reversals) */
+  gstAmount?: number;
   mode: PaymentMode;
   referenceId: string;
   status: RentStatus;
@@ -257,6 +279,7 @@ export interface ActivityAuditRecord {
   summary: string;
   actorUid: string;
   propertyId?: string;
+  unitId?: string;
   createdAtIso: string;
 }
 

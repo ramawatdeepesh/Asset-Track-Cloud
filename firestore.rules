@@ -134,7 +134,8 @@ service cloud.firestore {
     function isValidUserWorkspace(data, userId) {
       return data.keys().hasAll(['ownerId', 'name', 'upiId', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'ownerId', 'name', 'upiId', 'pan', 'email', 'lastBackupAtIso',
+          'ownerId', 'name', 'upiId', 'pan', 'gstin', 'gstLegalName', 'defaultGstRate',
+          'email', 'lastBackupAtIso',
           'consentVersion', 'consentAcceptedAtIso',
           'notificationPreferences', 'createdAt', 'updatedAt'
         ])
@@ -142,6 +143,9 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
         && data.upiId is string && data.upiId.size() <= 120
         && isOptionalString(data, 'pan', 24)
+        && isOptionalString(data, 'gstin', 20)
+        && isOptionalString(data, 'gstLegalName', 140)
+        && (!('defaultGstRate' in data) || data.defaultGstRate in [0, 5, 12, 18, 28])
         && data.email is string && data.email.size() <= 160
         && isOptionalString(data, 'lastBackupAtIso', 64)
         && isOptionalString(data, 'consentVersion', 40)
@@ -221,7 +225,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerId', 'name', 'phone', 'contactNumbers', 'email',
           'panNumber', 'occupation', 'unitId', 'leaseStart', 'leaseEnd',
-          'escalationPercent', 'status',
+          'escalationPercent', 'gstRate', 'gstMode', 'status',
           'agreementDocId', 'agreementFileName', 'idProofDocId', 'idProofFileName',
           'vacatedAtIso', 'lastUnitId', 'lastUnitCode', 'lastPropertyName',
           'settlement', 'createdAt', 'updatedAt'
@@ -238,6 +242,8 @@ service cloud.firestore {
         && data.leaseStart is string && data.leaseStart.size() <= 32
         && data.leaseEnd is string && data.leaseEnd.size() <= 32
         && data.escalationPercent is number && data.escalationPercent >= 0 && data.escalationPercent <= 100
+        && (!('gstRate' in data) || data.gstRate in [0, 5, 12, 18, 28])
+        && (!('gstMode' in data) || data.gstMode in ['exclusive', 'inclusive'])
         && data.status in ['active', 'ex_tenant']
         && isOptionalString(data, 'agreementDocId', 128)
         && isOptionalString(data, 'agreementFileName', 200)
@@ -297,6 +303,7 @@ service cloud.firestore {
           'billingCycle', 'billingCycleIso', 'date', 'entryType',
           'vendorCategory', 'vendorCategoryComments',
           'rentAmount', 'utilityAmount', 'totalAmount',
+          'gstApplicable', 'gstRate', 'gstAmount',
           'mode', 'referenceId', 'status', 'notes',
           'entryKind', 'receiptStatus', 'verificationStatus',
           'submissionId', 'receiptDocId', 'receiptFileName',
@@ -318,6 +325,9 @@ service cloud.firestore {
         && data.rentAmount is number && data.rentAmount >= -100000000 && data.rentAmount <= 100000000
         && data.utilityAmount is number && data.utilityAmount >= -100000000 && data.utilityAmount <= 100000000
         && data.totalAmount is number && data.totalAmount >= -100000000 && data.totalAmount <= 100000000
+        && (!('gstApplicable' in data) || data.gstApplicable is bool)
+        && isOptionalNumber(data, 'gstRate', 0, 28)
+        && isOptionalNumber(data, 'gstAmount', -100000000, 100000000)
         && data.mode is string && data.mode.size() >= 1 && data.mode.size() <= 40
         && data.referenceId is string && data.referenceId.size() <= 120
         && data.status in ['paid', 'due_soon', 'overdue', 'vacant']
@@ -330,12 +340,14 @@ service cloud.firestore {
             && data.totalAmount > 0
             && data.rentAmount >= 0
             && data.utilityAmount >= 0
+            && (!('gstAmount' in data) || data.gstAmount >= 0)
           )
           || (
             data.entryKind == 'expense'
             && data.totalAmount > 0
             && data.rentAmount == 0
             && data.utilityAmount >= 0
+            && (!('gstAmount' in data) || data.gstAmount >= 0)
             && data.entryType in ['Maintenance Expense', 'Utility Bill']
           )
           || (
@@ -343,6 +355,7 @@ service cloud.firestore {
             && data.totalAmount < 0
             && data.rentAmount <= 0
             && data.utilityAmount <= 0
+            && (!('gstAmount' in data) || data.gstAmount <= 0)
             && ('reversesId' in data)
             && data.reversesId is string
             && data.reversesId.size() >= 1
@@ -390,7 +403,7 @@ service cloud.firestore {
       ])
         && data.keys().hasOnly([
           'id', 'ownerId', 'action', 'targetType', 'targetId',
-          'summary', 'actorUid', 'propertyId', 'createdAtIso', 'createdAt'
+          'summary', 'actorUid', 'propertyId', 'unitId', 'createdAtIso', 'createdAt'
         ])
         && isValidId(data.id) && data.id == eventId
         && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId
@@ -400,6 +413,7 @@ service cloud.firestore {
         && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400
         && isValidId(data.actorUid) && data.actorUid == request.auth.uid
         && isOptionalString(data, 'propertyId', 128)
+        && isOptionalString(data, 'unitId', 128)
         && data.createdAtIso is string && data.createdAtIso.size() >= 1 && data.createdAtIso.size() <= 64
         && data.createdAt is timestamp;
     }
@@ -467,8 +481,8 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Update Landlord Profile (including optional HRA PAN)
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'upiId', 'pan', 'email', 'updatedAt'])
+          // Action: Update Landlord Profile (including optional HRA PAN & GST details)
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'upiId', 'pan', 'gstin', 'gstLegalName', 'defaultGstRate', 'email', 'updatedAt'])
           // Action: Update Notification Preferences
           || incoming().diff(existing()).affectedKeys().hasOnly(['notificationPreferences', 'updatedAt'])
           // Action: Record Backup Timestamp
@@ -476,7 +490,7 @@ service cloud.firestore {
           // Action: Record First-Time User Consent Acceptance
           || incoming().diff(existing()).affectedKeys().hasOnly(['consentVersion', 'consentAcceptedAtIso', 'updatedAt'])
           // Action: Restore Backup Profile + Preferences
-          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'upiId', 'pan', 'lastBackupAtIso', 'notificationPreferences', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'upiId', 'pan', 'gstin', 'gstLegalName', 'defaultGstRate', 'lastBackupAtIso', 'notificationPreferences', 'updatedAt'])
         );
       allow delete: if false;
 
@@ -559,10 +573,10 @@ service cloud.firestore {
           && existing().status == 'active'
           && hasWorkspaceAfter(userId)
           && (
-            // Action: Edit Active Tenant Profile & Lease
+            // Action: Edit Active Tenant Profile & Lease Dates
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'phone', 'contactNumbers', 'email', 'panNumber', 'occupation',
-              'leaseEnd', 'escalationPercent',
+              'leaseStart', 'leaseEnd', 'escalationPercent', 'gstRate', 'gstMode',
               'agreementDocId', 'agreementFileName', 'idProofDocId', 'idProofFileName',
               'updatedAt'
             ])
@@ -654,7 +668,8 @@ service cloud.firestore {
                 'unitId', 'propertyId', 'tenantName', 'entryType',
                 'vendorCategory', 'vendorCategoryComments',
                 'date', 'billingCycle', 'billingCycleIso',
-                'utilityAmount', 'totalAmount', 'mode', 'referenceId', 'notes', 'updatedAt'
+                'utilityAmount', 'totalAmount', 'gstApplicable', 'gstRate', 'gstAmount',
+                'mode', 'referenceId', 'notes', 'updatedAt'
               ])
             )
           );

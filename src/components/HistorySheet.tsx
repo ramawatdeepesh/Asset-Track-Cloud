@@ -16,10 +16,10 @@ import {
   HistoryEventType,
   LedgerEntry,
   Property,
-  Tenant,
   Unit,
 } from '../types/assetTrack';
-import { formatIndianDate, formatINR } from '../utils/formatters';
+import { formatDisplayINR, formatIndianDate } from '../utils/formatters';
+import { entryHasGst, getEntryWithoutGstAmount } from '../utils/gst';
 import { BottomSheet } from './BottomSheet';
 import { StatusBadge } from './StatusBadge';
 
@@ -34,6 +34,7 @@ interface HistorySheetProps {
   properties: Property[];
   onViewReceipt: (entry: LedgerEntry) => void;
   defaultTab?: 'payments' | 'activity';
+  privacyMode?: boolean;
 }
 
 function formatEventTimestamp(iso: string): string {
@@ -79,7 +80,8 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
   units,
   properties,
   onViewReceipt,
-  defaultTab = 'payments',
+  defaultTab = 'activity',
+  privacyMode = false,
 }) => {
   const [tab, setTab] = useState<'payments' | 'activity'>(defaultTab);
 
@@ -103,7 +105,15 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
   const totalSettled = useMemo(
     () =>
       sortedPayments
-        .filter((e) => e.status === 'paid' && e.entryType !== 'Maintenance Expense')
+        .filter(
+          (e) =>
+            e.status === 'paid' &&
+            e.entryKind !== 'expense' &&
+            e.entryKind !== 'reversal' &&
+            e.receiptStatus !== 'reversed' &&
+            e.entryType !== 'Maintenance Expense' &&
+            e.entryType !== 'Utility Bill'
+        )
         .reduce((sum, e) => sum + e.totalAmount, 0),
     [sortedPayments]
   );
@@ -131,7 +141,7 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
           <div className="rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB] px-3 py-2.5">
             <div className="text-[11px] font-medium text-[#64748B]">Settled Total</div>
             <div className="mt-0.5 text-[15px] font-bold text-[#059669] tabular-nums">
-              {formatINR(totalSettled)}
+              {formatDisplayINR(totalSettled, privacyMode)}
             </div>
           </div>
           <div className="rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB] px-3 py-2.5">
@@ -214,9 +224,16 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
                       </div>
 
                       <div className="flex items-center justify-between gap-3 sm:justify-end">
-                        <span className="text-[15px] font-bold text-[#0F172A] tabular-nums">
-                          {formatINR(entry.totalAmount)}
-                        </span>
+                        <div className="text-right">
+                          <div className="text-[15px] font-bold text-[#0F172A] tabular-nums">
+                            {formatDisplayINR(entry.totalAmount, privacyMode)}
+                          </div>
+                          {entryHasGst(entry) && (
+                            <div className="text-[10.5px] font-medium text-[#64748B] tabular-nums">
+                              Excl. GST {formatDisplayINR(getEntryWithoutGstAmount(entry), privacyMode)} · {entry.gstRate ?? 0}%
+                            </div>
+                          )}
+                        </div>
                         <button
                           type="button"
                           onClick={() => onViewReceipt(entry)}
@@ -259,9 +276,9 @@ export const HistorySheet: React.FC<HistorySheetProps> = ({
                         <span className="text-[14px] font-semibold text-[#0F172A]">
                           {ev.title}
                         </span>
-                        {ev.amount !== undefined && ev.amount > 0 && (
+                        {ev.amount !== undefined && ev.amount !== 0 && (
                           <span className="text-[13px] font-bold text-[#0F172A] tabular-nums whitespace-nowrap">
-                            {formatINR(ev.amount)}
+                            {formatDisplayINR(ev.amount, privacyMode)}
                           </span>
                         )}
                       </div>

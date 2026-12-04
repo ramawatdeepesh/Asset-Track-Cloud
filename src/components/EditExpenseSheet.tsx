@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import {
+  GstCalculationMode,
+  GstRateOption,
   LedgerEntry,
   PaymentMode,
   Property,
@@ -8,6 +10,13 @@ import {
   VendorCategoryOption,
 } from '../types/assetTrack';
 import { formatINR } from '../utils/formatters';
+import {
+  calculateGstBreakdown,
+  getEntryWithoutGstAmount,
+  GST_CALCULATION_MODE_OPTIONS,
+  GST_DROPDOWN_OPTIONS,
+  normalizeGstRate,
+} from '../utils/gst';
 import { BottomSheet } from './BottomSheet';
 import { IndianCurrencyInput } from './IndianInputs';
 import { FieldError } from './StateViews';
@@ -37,6 +46,8 @@ interface EditExpenseSheetProps {
     vendorCategory: string;
     vendorCategoryComments?: string;
     amount: number;
+    gstRate?: GstRateOption;
+    gstMode?: GstCalculationMode;
     mode: PaymentMode;
     date: string;
     notes: string;
@@ -61,6 +72,8 @@ export const EditExpenseSheet: React.FC<EditExpenseSheetProps> = ({
   const [vendorCategoryComments, setVendorCategoryComments] = useState('');
   const [payee, setPayee] = useState('');
   const [amount, setAmount] = useState(0);
+  const [gstRate, setGstRate] = useState<GstRateOption>(0);
+  const [gstMode, setGstMode] = useState<GstCalculationMode>('exclusive');
   const [mode, setMode] = useState<PaymentMode>('UPI');
   const [date, setDate] = useState('');
   const [notes, setNotes] = useState('');
@@ -87,7 +100,9 @@ export const EditExpenseSheet: React.FC<EditExpenseSheetProps> = ({
     setVendorCategory(entry.vendorCategory || 'Plumbing');
     setVendorCategoryComments(entry.vendorCategoryComments || '');
     setPayee(entry.tenantName || '');
-    setAmount(Math.abs(entry.totalAmount || 0));
+    setAmount(Math.abs(getEntryWithoutGstAmount(entry)));
+    setGstRate(normalizeGstRate(entry.gstRate ?? 0));
+    setGstMode('exclusive');
     setMode(entry.mode || 'UPI');
     setDate(entry.date || '');
     setNotes(entry.notes || '');
@@ -96,6 +111,8 @@ export const EditExpenseSheet: React.FC<EditExpenseSheetProps> = ({
   }, [isOpen, entry, units]);
 
   if (!entry) return null;
+
+  const gstBreakdown = calculateGstBreakdown(amount, gstRate, gstMode);
 
   const propMap = new Map(properties.map((p) => [p.id, p]));
 
@@ -131,6 +148,8 @@ export const EditExpenseSheet: React.FC<EditExpenseSheetProps> = ({
         vendorCategoryComments:
           vendorCategory === 'Other' ? vendorCategoryComments.trim() : undefined,
         amount: Math.round(amount),
+        gstRate,
+        gstMode,
         mode,
         date,
         notes: notes.trim(),
@@ -266,13 +285,83 @@ export const EditExpenseSheet: React.FC<EditExpenseSheetProps> = ({
           </div>
         </div>
 
-        <IndianCurrencyInput
-          id="edit-exp-amount"
-          label="Amount Paid"
-          value={amount}
-          onChange={setAmount}
-          error={errors.amount}
-        />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <IndianCurrencyInput
+            id="edit-exp-amount"
+            label={
+              gstRate > 0 && gstMode === 'inclusive'
+                ? 'Bill Amount (Including GST)'
+                : 'Base Amount (Excluding GST)'
+            }
+            value={amount}
+            onChange={setAmount}
+            error={errors.amount}
+          />
+          <div>
+            <label htmlFor="edit-exp-gst" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
+              GST Applicable
+            </label>
+            <select
+              id="edit-exp-gst"
+              value={gstRate}
+              onChange={(e) => setGstRate(normalizeGstRate(e.target.value))}
+              className="asset-input-field h-11 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13px] font-medium text-[#0F172A]"
+            >
+              {GST_DROPDOWN_OPTIONS.map((opt) => (
+                <option key={opt.rate} value={opt.rate}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {gstRate > 0 && (
+          <div>
+            <label className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
+              GST Calculation Mode
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {GST_CALCULATION_MODE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setGstMode(opt.value)}
+                  className={`h-10 rounded-[8px] border px-2.5 text-[12px] font-semibold transition-colors ${
+                    gstMode === opt.value
+                      ? 'border-[#1D4ED8] bg-[#EFF6FF] text-[#1D4ED8]'
+                      : 'border-[#E2E8F0] bg-white text-[#475569]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB] px-3 py-2.5 text-[12px]">
+          <div className="flex items-center justify-between text-[#475569]">
+            <span>Without GST</span>
+            <span className="font-semibold text-[#0F172A] tabular-nums">
+              {formatINR(gstBreakdown.baseAmountWithoutGst)}
+            </span>
+          </div>
+          {gstBreakdown.gstApplicable && (
+            <div className="mt-1 flex items-center justify-between text-[#475569]">
+              <span>GST ({gstBreakdown.gstRate}%)</span>
+              <span className="font-semibold text-[#0F172A] tabular-nums">
+                + {formatINR(gstBreakdown.gstAmount)}
+              </span>
+            </div>
+          )}
+          <div className="mt-1.5 flex items-center justify-between border-t border-[#E2E8F0] pt-1.5 font-semibold text-[#0F172A]">
+            <span>Total With GST</span>
+            <span className="text-[13.5px] font-bold text-[#1D4ED8] tabular-nums">
+              {formatINR(gstBreakdown.totalWithGst)}
+            </span>
+          </div>
+        </div>
 
         <div>
           <label className="mb-1 block text-[12px] font-semibold text-[#0F172A]">Payment Mode</label>

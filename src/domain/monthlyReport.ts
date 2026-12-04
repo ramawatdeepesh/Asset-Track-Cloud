@@ -4,6 +4,7 @@ import {
   toDateOnlyInTimeZone,
 } from './rentWorkflow';
 import {
+  GstFilterMode,
   LandlordProfile,
   LedgerEntry,
   Property,
@@ -11,6 +12,12 @@ import {
   Tenant,
   Unit,
 } from '../types/assetTrack';
+import {
+  entryHasGst,
+  getEntryGstAmount,
+  getEntryWithoutGstAmount,
+  matchesGstFilter,
+} from '../utils/gst';
 
 export type RentRollStatusLabel =
   | 'Paid'
@@ -69,6 +76,10 @@ export interface MonthlyTransactionRow {
   referenceId: string;
   rentRupees: number;
   utilityRupees: number;
+  gstApplicable: boolean;
+  gstRate: number;
+  signedWithoutGstRupees: number;
+  signedGstRupees: number;
   signedAmountRupees: number;
   notes: string;
 }
@@ -80,15 +91,23 @@ export interface MonthlyBookkeepingReport {
   generatedDateIso: string;
   portfolioName: string;
   upiId: string;
+  gstin: string;
+  gstLegalName: string;
+  gstFilter: GstFilterMode;
+  gstFilterLabel: string;
   scopePropertyId: string | 'all';
   scopeLabel: string;
   summary: {
     expectedRentRupees: number;
     collectedRentRupees: number;
+    collectedWithoutGstRupees: number;
+    collectedGstRupees: number;
     collectedBaseRentRupees: number;
     collectedUtilityRupees: number;
     pendingDuesRupees: number;
     expensesOutflowRupees: number;
+    expensesWithoutGstRupees: number;
+    expensesGstRupees: number;
     netOperatingCashflowRupees: number;
     collectionRatePct: number;
     securityDepositsHeldRupees: number;
@@ -131,6 +150,7 @@ export function isSettledIncomeLedgerEntry(entry: LedgerEntry): boolean {
 export function buildMonthlyBookkeepingReport(params: {
   monthIso: string;
   propertyId?: string | 'all';
+  gstFilter?: GstFilterMode;
   properties: Property[];
   units: Unit[];
   tenants: Tenant[];
@@ -148,6 +168,13 @@ export function buildMonthlyBookkeepingReport(params: {
     params.currentCycleIso ?? toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata').slice(0, 7);
   const generatedAtIso = params.generatedAtIso ?? new Date().toISOString();
   const generatedDateIso = toDateOnlyInTimeZone(generatedAtIso, 'Asia/Kolkata');
+  const gstFilter: GstFilterMode = params.gstFilter ?? 'all';
+  const gstFilterLabel =
+    gstFilter === 'with_gst'
+      ? 'With GST Only'
+      : gstFilter === 'without_gst'
+        ? 'Without GST Only'
+        : 'All Entries (With & Without GST)';
 
   const scopePropertyId =
     params.propertyId && params.propertyId !== 'all' ? params.propertyId : 'all';
@@ -190,6 +217,7 @@ export function buildMonthlyBookkeepingReport(params: {
   const monthLedger = params.ledger.filter((entry) => {
     const entryMonth = entry.billingCycleIso || entry.date.slice(0, 7);
     if (entryMonth !== monthIso) return false;
+    if (!matchesGstFilter(entry, gstFilter)) return false;
     if (scopePropertyId === 'all') return true;
     return entry.propertyId === scopePropertyId || scopedUnitIds.has(entry.unitId);
   });
@@ -201,6 +229,14 @@ export function buildMonthlyBookkeepingReport(params: {
 
   const collectedFromLedger = settledIncomeEntries.reduce(
     (sum, e) => sum + e.totalAmount,
+    0
+  );
+  const collectedGstRupees = settledIncomeEntries.reduce(
+    (sum, e) => sum + Math.max(0, getEntryGstAmount(e)),
+    0
+  );
+  const collectedWithoutGstRupees = settledIncomeEntries.reduce(
+    (sum, e) => sum + Math.max(0, getEntryWithoutGstAmount(e)),
     0
   );
   const collectedBaseRentRupees = settledIncomeEntries.reduce(
@@ -225,6 +261,14 @@ export function buildMonthlyBookkeepingReport(params: {
 
   const expensesOutflowRupees = expenseEntries.reduce(
     (sum, e) => sum + Math.max(0, e.totalAmount),
+    0
+  );
+  const expensesGstRupees = expenseEntries.reduce(
+    (sum, e) => sum + Math.max(0, getEntryGstAmount(e)),
+    0
+  );
+  const expensesWithoutGstRupees = expenseEntries.reduce(
+    (sum, e) => sum + Math.max(0, getEntryWithoutGstAmount(e)),
     0
   );
   const reversalsRupees = reversalEntries.reduce(
@@ -349,10 +393,13 @@ export function buildMonthlyBookkeepingReport(params: {
 
   // Totals derived cleanly from roll & ledger
   const expectedRentRupees = rentRoll.reduce((s, r) => s + r.expectedRupees, 0);
-  const rawCollectedTotal = Math.max(
-    collectedFromLedger,
-    monthObligations.reduce((s, o) => s + o.amountReceived, 0)
-  );
+  const rawCollectedTotal =
+    gstFilter === 'all'
+      ? Math.max(
+          collectedFromLedger,
+          monthObligations.reduce((s, o) => s + o.amountReceived, 0)
+        )
+      : collectedFromLedger;
   const collectedRentRupees = Math.max(0, rawCollectedTotal - crossMonthReversalDeduction);
   const pendingDuesRupees = rentRoll.reduce((s, r) => s + r.balanceRupees, 0);
   const netOperatingCashflowRupees = collectedRentRupees - expensesOutflowRupees;
@@ -458,11 +505,22 @@ export function buildMonthlyBookkeepingReport(params: {
             ? 'Voided Receipt'
             : entry.entryType;
 
+      const hasGst = entryHasGst(entry);
+      const gstRateVal = hasGst ? Math.max(0, Number(entry.gstRate || 0)) : 0;
+      const absGst = Math.abs(getEntryGstAmount(entry));
+      const absWithoutGst = Math.abs(getEntryWithoutGstAmount(entry));
+
       const signedAmountRupees = isExp
         ? -Math.abs(entry.totalAmount)
         : isRev
           ? -Math.abs(entry.totalAmount)
           : entry.totalAmount;
+      const signedWithoutGstRupees = isExp
+        ? -absWithoutGst
+        : isRev
+          ? -absWithoutGst
+          : absWithoutGst;
+      const signedGstRupees = isExp ? -absGst : isRev ? -absGst : absGst;
 
       return {
         id: entry.id,
@@ -477,6 +535,10 @@ export function buildMonthlyBookkeepingReport(params: {
         referenceId: entry.referenceId || '—',
         rentRupees: entry.rentAmount,
         utilityRupees: entry.utilityAmount,
+        gstApplicable: hasGst,
+        gstRate: gstRateVal,
+        signedWithoutGstRupees,
+        signedGstRupees,
         signedAmountRupees,
         notes: entry.notes || '',
       };
@@ -491,15 +553,23 @@ export function buildMonthlyBookkeepingReport(params: {
     generatedDateIso,
     portfolioName: params.landlordProfile?.name || 'My Rental Portfolio',
     upiId: params.landlordProfile?.upiId || '',
+    gstin: params.landlordProfile?.gstin?.trim().toUpperCase() || '',
+    gstLegalName: params.landlordProfile?.gstLegalName?.trim() || '',
+    gstFilter,
+    gstFilterLabel,
     scopePropertyId,
     scopeLabel,
     summary: {
       expectedRentRupees,
       collectedRentRupees,
+      collectedWithoutGstRupees,
+      collectedGstRupees,
       collectedBaseRentRupees,
       collectedUtilityRupees,
       pendingDuesRupees,
       expensesOutflowRupees,
+      expensesWithoutGstRupees,
+      expensesGstRupees,
       netOperatingCashflowRupees,
       collectionRatePct,
       securityDepositsHeldRupees,

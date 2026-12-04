@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   ActivityAuditRecord,
+  GstRateOption,
   LandlordProfile,
   LocalNotificationPreferences,
 } from '../types/assetTrack';
@@ -32,6 +33,12 @@ import {
   sendTestOfflineNotification,
 } from '../services/localNotifications';
 import { formatIndianDate } from '../utils/formatters';
+import {
+  formatGstinInput,
+  GST_DROPDOWN_OPTIONS,
+  isValidGstin,
+  normalizeGstRate,
+} from '../utils/gst';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { forceCleanReload } from '../services/sessionRefresh';
 import { PWAInstallButton } from './PWAInstallBanner';
@@ -89,7 +96,17 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [name, setName] = useState(profile.name);
   const [upiId, setUpiId] = useState(profile.upiId);
   const [pan, setPan] = useState(profile.pan ?? '');
-  const [errors, setErrors] = useState<{ name?: string; upiId?: string; pan?: string }>({});
+  const [gstin, setGstin] = useState(profile.gstin ?? '');
+  const [gstLegalName, setGstLegalName] = useState(profile.gstLegalName ?? '');
+  const [defaultGstRate, setDefaultGstRate] = useState<GstRateOption>(
+    normalizeGstRate(profile.defaultGstRate ?? 0)
+  );
+  const [errors, setErrors] = useState<{
+    name?: string;
+    upiId?: string;
+    pan?: string;
+    gstin?: string;
+  }>({});
   const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   const [isExporting, setIsExporting] = useState(false);
@@ -100,17 +117,29 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [isRefreshingSession, setIsRefreshingSession] = useState(false);
 
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
-  const syncedProfileRef = useRef<string>(`${profile.name}|${profile.upiId}|${profile.pan ?? ''}`);
+  const syncedProfileRef = useRef<string>(
+    `${profile.name}|${profile.upiId}|${profile.pan ?? ''}|${profile.gstin ?? ''}|${profile.gstLegalName ?? ''}|${profile.defaultGstRate ?? 0}`
+  );
 
   useEffect(() => {
-    const nextSig = `${profile.name}|${profile.upiId}|${profile.pan ?? ''}`;
+    const nextSig = `${profile.name}|${profile.upiId}|${profile.pan ?? ''}|${profile.gstin ?? ''}|${profile.gstLegalName ?? ''}|${profile.defaultGstRate ?? 0}`;
     if (syncedProfileRef.current !== nextSig) {
       syncedProfileRef.current = nextSig;
       setName(profile.name);
       setUpiId(profile.upiId);
       setPan(profile.pan ?? '');
+      setGstin(profile.gstin ?? '');
+      setGstLegalName(profile.gstLegalName ?? '');
+      setDefaultGstRate(normalizeGstRate(profile.defaultGstRate ?? 0));
     }
-  }, [profile.name, profile.upiId, profile.pan]);
+  }, [
+    profile.name,
+    profile.upiId,
+    profile.pan,
+    profile.gstin,
+    profile.gstLegalName,
+    profile.defaultGstRate,
+  ]);
 
   const [notifPerm, setNotifPerm] = useState<NotificationPermissionStatus>('prompt');
   const { isInstallable, isInstalled, isIOS } = usePWAInstall();
@@ -123,7 +152,12 @@ export const MoreView: React.FC<MoreViewProps> = ({
     e.preventDefault();
     if (isSavingProfile) return;
 
-    const nextErrors: { name?: string; upiId?: string; pan?: string } = {};
+    const nextErrors: {
+      name?: string;
+      upiId?: string;
+      pan?: string;
+      gstin?: string;
+    } = {};
     if (name.trim().length < 3) {
       nextErrors.name = 'Enter landlord or portfolio name (at least 3 characters).';
     }
@@ -135,6 +169,10 @@ export const MoreView: React.FC<MoreViewProps> = ({
     if (cleanPan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
       nextErrors.pan = 'Enter a valid 10-character PAN (e.g. ABCDE1234F) or leave blank.';
     }
+    const cleanGstin = formatGstinInput(gstin);
+    if (cleanGstin && !isValidGstin(cleanGstin)) {
+      nextErrors.gstin = 'Enter a valid 15-character GSTIN (e.g. 29ABCDE1234F1Z5) or leave blank.';
+    }
 
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
@@ -145,6 +183,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
         name: name.trim(),
         upiId: cleanUpi,
         pan: cleanPan || undefined,
+        gstin: cleanGstin || undefined,
+        gstLegalName: gstLegalName.trim() || undefined,
+        defaultGstRate,
       });
     } catch {
       // Toast handled by parent
@@ -411,12 +452,12 @@ export const MoreView: React.FC<MoreViewProps> = ({
         </section>
       )}
 
-      {/* Landlord & HRA Receipt Profile */}
+      {/* Landlord, HRA & GST Profile */}
       <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1">
         <div className="flex items-center gap-2 border-b border-[#EDF2F7] pb-3">
           <UserCheck className="h-4 w-4 text-[#1D4ED8]" />
           <h2 className="text-[15px] font-semibold text-[#0F172A]">
-            Landlord &amp; HRA Receipt Profile
+            Landlord, HRA &amp; GST Profile
           </h2>
         </div>
 
@@ -475,12 +516,76 @@ export const MoreView: React.FC<MoreViewProps> = ({
             <FieldError error={errors.pan} />
           </div>
 
+          {/* GST Details Block */}
+          <div className="rounded-[12px] border border-[#E2E8F0] bg-[#F8F9FB] p-3.5 space-y-3">
+            <div>
+              <h3 className="text-[12.5px] font-semibold text-[#0F172A]">
+                GST Billing Details <span className="font-normal text-[#64748B]">(Optional)</span>
+              </h3>
+              <p className="mt-0.5 text-[11px] leading-4 text-[#64748B]">
+                Printed on GST rent receipts &amp; Monthly Books. Set a default GST slab to pre-fill when recording payments.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="profile-gstin" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
+                Landlord GSTIN
+              </label>
+              <input
+                id="profile-gstin"
+                type="text"
+                maxLength={15}
+                value={gstin}
+                onChange={(e) => setGstin(formatGstinInput(e.target.value))}
+                placeholder="e.g. 29ABCDE1234F1Z5"
+                aria-invalid={Boolean(errors.gstin)}
+                className={`asset-input-field h-11 w-full rounded-[8px] border bg-white px-3 text-[13.5px] uppercase tracking-wider text-[#0F172A] tabular-nums ${
+                  errors.gstin ? 'border-[#DC2626]' : 'border-[#E2E8F0]'
+                }`}
+              />
+              <FieldError error={errors.gstin} />
+            </div>
+
+            <div>
+              <label htmlFor="profile-gst-legal" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
+                Registered Business / Trade Name
+              </label>
+              <input
+                id="profile-gst-legal"
+                type="text"
+                maxLength={140}
+                value={gstLegalName}
+                onChange={(e) => setGstLegalName(e.target.value)}
+                placeholder="e.g. Sharma Estates Pvt. Ltd."
+                className="asset-input-field h-11 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13.5px] text-[#0F172A]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="profile-default-gst" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
+                Default GST Dropdown Rate
+              </label>
+              <select
+                id="profile-default-gst"
+                value={defaultGstRate}
+                onChange={(e) => setDefaultGstRate(normalizeGstRate(e.target.value))}
+                className="asset-input-field h-11 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13.5px] font-medium text-[#0F172A]"
+              >
+                {GST_DROPDOWN_OPTIONS.map((opt) => (
+                  <option key={opt.rate} value={opt.rate}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           <button
             type="submit"
             disabled={isSavingProfile}
             className="h-11 w-full rounded-[8px] bg-[#1D4ED8] text-[13px] font-semibold text-white hover:bg-[#1E40AF] transition-colors disabled:opacity-50"
           >
-            {isSavingProfile ? 'Saving...' : 'Save Profile Details'}
+            {isSavingProfile ? 'Saving...' : 'Save Profile & GST Details'}
           </button>
         </form>
       </section>

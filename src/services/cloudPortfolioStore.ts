@@ -29,6 +29,8 @@ import {
 } from '../domain/rentWorkflow';
 import {
   ActivityAuditRecord,
+  GstCalculationMode,
+  GstRateOption,
   LandlordProfile,
   LedgerEntry,
   LocalNotificationPreferences,
@@ -46,6 +48,13 @@ import {
   compressImageFileToDataUrl,
   MAX_UNIT_PHOTOS,
 } from '../utils/imageCompression';
+import {
+  calculateGstBreakdown,
+  formatGstinInput,
+  normalizeGstCalculationMode,
+  normalizeGstRate,
+  splitTaxablePaymentComponents,
+} from '../utils/gst';
 import {
   AAD_BACKUP_V2,
   bytesToBase64,
@@ -228,7 +237,8 @@ function buildActivityPayload(
   targetType: string,
   targetId: string,
   summary: string,
-  propertyId?: string
+  propertyId?: string,
+  unitId?: string
 ): { id: string; data: Record<string, unknown> } {
   const id = makeSecureRandomId('evt');
   const data = stripUndefined({
@@ -240,6 +250,7 @@ function buildActivityPayload(
     summary: clampStr(summary, 400) || action,
     actorUid: uid,
     propertyId: propertyId ? clampStr(propertyId, 128) : undefined,
+    unitId: unitId ? clampStr(unitId, 128) : undefined,
     createdAtIso: new Date().toISOString(),
     createdAt: serverTimestamp(),
   });
@@ -253,9 +264,18 @@ function queueActivity(
   targetType: string,
   targetId: string,
   summary: string,
-  propertyId?: string
+  propertyId?: string,
+  unitId?: string
 ): void {
-  const { id, data } = buildActivityPayload(uid, action, targetType, targetId, summary, propertyId);
+  const { id, data } = buildActivityPayload(
+    uid,
+    action,
+    targetType,
+    targetId,
+    summary,
+    propertyId,
+    unitId
+  );
   batch.set(doc(db, 'users', uid, 'activity', id), data);
 }
 
@@ -408,45 +428,61 @@ async function clearCloudAttachmentsLocally(uid: string): Promise<void> {
   }
 }
 
+const inFlightEnsureWorkspace = new Map<string, Promise<void>>();
+
 export async function ensureCloudWorkspace(
   user: User,
   consentOverride?: UserConsentRecord | null
 ): Promise<void> {
-  const path = `users/${user.uid}`;
-  const ref = doc(db, 'users', user.uid);
-  const consent = consentOverride ?? getStoredUserConsent();
-  try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      const defaultName =
-        clampStr(user.displayName ? `${user.displayName}'s Portfolio` : 'My Rental Portfolio', 140) ||
-        'My Rental Portfolio';
-      await setDoc(
-        ref,
-        stripUndefined({
-          ownerId: user.uid,
-          name: defaultName,
-          upiId: '',
-          email: clampStr(user.email, 160),
-          consentVersion: consent ? clampStr(consent.version, 40) : undefined,
-          consentAcceptedAtIso: consent ? clampStr(consent.acceptedAtIso, 64) : undefined,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
-    } else if (consent) {
-      const existingData = snap.data() as DocumentData;
-      if (existingData.consentVersion !== consent.version) {
-        await updateDoc(ref, {
-          consentVersion: clampStr(consent.version, 40),
-          consentAcceptedAtIso: clampStr(consent.acceptedAtIso, 64),
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  const existing = inFlightEnsureWorkspace.get(user.uid);
+  if (existing) {
+    return existing;
   }
+
+  const run = (async () => {
+    const path = `users/${user.uid}`;
+    const ref = doc(db, 'users', user.uid);
+    const consent = consentOverride ?? getStoredUserConsent();
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        const defaultName =
+          clampStr(user.displayName ? `${user.displayName}'s Portfolio` : 'My Rental Portfolio', 140) ||
+          'My Rental Portfolio';
+        await setDoc(
+          ref,
+          stripUndefined({
+            ownerId: user.uid,
+            name: defaultName,
+            upiId: '',
+            email: clampStr(user.email, 160),
+            consentVersion: consent ? clampStr(consent.version, 40) : undefined,
+            consentAcceptedAtIso: consent ? clampStr(consent.acceptedAtIso, 64) : undefined,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      } else if (consent) {
+        const existingData = snap.data() as DocumentData;
+        if (existingData.consentVersion !== consent.version) {
+          await updateDoc(ref, {
+            consentVersion: clampStr(consent.version, 40),
+            consentAcceptedAtIso: clampStr(consent.acceptedAtIso, 64),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  })().finally(() => {
+    if (inFlightEnsureWorkspace.get(user.uid) === run) {
+      inFlightEnsureWorkspace.delete(user.uid);
+    }
+  });
+
+  inFlightEnsureWorkspace.set(user.uid, run);
+  return run;
 }
 
 export function subscribeCloudPortfolio(
@@ -522,6 +558,18 @@ export function subscribeCloudPortfolio(
             name: typeof data.name === 'string' && data.name ? data.name : 'My Rental Portfolio',
             upiId: typeof data.upiId === 'string' ? data.upiId : '',
             pan: typeof data.pan === 'string' && data.pan.trim() ? data.pan.trim().toUpperCase() : undefined,
+            gstin:
+              typeof data.gstin === 'string' && data.gstin.trim()
+                ? formatGstinInput(data.gstin)
+                : undefined,
+            gstLegalName:
+              typeof data.gstLegalName === 'string' && data.gstLegalName.trim()
+                ? data.gstLegalName.trim()
+                : undefined,
+            defaultGstRate:
+              typeof data.defaultGstRate === 'number'
+                ? normalizeGstRate(data.defaultGstRate)
+                : undefined,
           };
           lastBackupAtIso = typeof data.lastBackupAtIso === 'string' ? data.lastBackupAtIso : undefined;
           workspaceCreatedAtIso = timestampToIso(data.createdAt);
@@ -628,6 +676,12 @@ export function subscribeCloudPortfolio(
               leaseStart: String(data.leaseStart || ''),
               leaseEnd: String(data.leaseEnd || ''),
               escalationPercent: Number(data.escalationPercent || 0),
+              gstRate:
+                data.gstRate !== undefined ? normalizeGstRate(data.gstRate) : undefined,
+              gstMode:
+                data.gstMode !== undefined
+                  ? normalizeGstCalculationMode(data.gstMode)
+                  : undefined,
               status: (data.status === 'ex_tenant' ? 'ex_tenant' : 'active') as Tenant['status'],
               agreementDocId: typeof data.agreementDocId === 'string' ? data.agreementDocId : undefined,
               agreementFileName:
@@ -711,6 +765,10 @@ export function subscribeCloudPortfolio(
               rentAmount: Number(data.rentAmount || 0),
               utilityAmount: Number(data.utilityAmount || 0),
               totalAmount: Number(data.totalAmount || 0),
+              gstApplicable:
+                typeof data.gstApplicable === 'boolean' ? data.gstApplicable : undefined,
+              gstRate: typeof data.gstRate === 'number' ? Number(data.gstRate) : undefined,
+              gstAmount: typeof data.gstAmount === 'number' ? Number(data.gstAmount) : undefined,
               mode: data.mode as PaymentMode,
               referenceId: String(data.referenceId || ''),
               status: data.status as LedgerEntry['status'],
@@ -781,6 +839,7 @@ export function subscribeCloudPortfolio(
               summary: String(data.summary || ''),
               actorUid: String(data.actorUid || uid),
               propertyId: typeof data.propertyId === 'string' ? data.propertyId : undefined,
+              unitId: typeof data.unitId === 'string' ? data.unitId : undefined,
               createdAtIso: String(data.createdAtIso || ''),
             };
           })
@@ -837,11 +896,17 @@ export async function updateCloudProfile(
   const path = `users/${uid}`;
   try {
     const cleanPan = clampStr((profile.pan ?? '').toUpperCase(), 24);
+    const cleanGstin = clampStr(formatGstinInput(profile.gstin ?? ''), 20);
+    const cleanGstLegalName = clampStr(profile.gstLegalName ?? '', 140);
+    const cleanDefaultGstRate = normalizeGstRate(profile.defaultGstRate ?? 0);
     const batch = writeBatch(db);
     batch.update(doc(db, 'users', uid), {
       name: clampStr(profile.name, 140) || 'My Rental Portfolio',
       upiId: clampStr(profile.upiId, 120),
       pan: cleanPan,
+      gstin: cleanGstin,
+      gstLegalName: cleanGstLegalName,
+      defaultGstRate: cleanDefaultGstRate,
       email: clampStr(userEmail ?? '', 160),
       updatedAt: serverTimestamp(),
     });
@@ -851,7 +916,7 @@ export async function updateCloudProfile(
       'profile.updated',
       'workspace',
       uid,
-      `Updated landlord HRA profile (${clampStr(profile.name, 100)})`
+      `Updated landlord profile (${clampStr(profile.name, 100)}${cleanGstin ? ` · GSTIN ${cleanGstin}` : ''})`
     );
     await batch.commit();
   } catch (error) {
@@ -1259,12 +1324,14 @@ function queueUnpaidCurrentCycleObligationUpdates(
   batch: WriteBatch,
   uid: string,
   current: CloudPortfolioState,
-  updatedUnit: Unit
+  updatedUnit: Unit,
+  overrideLeaseStartIso?: string
 ): void {
   if (!updatedUnit.tenantId || updatedUnit.status === 'vacant') return;
   const todayIso = toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata');
   const currentCycle = todayIso.slice(0, 7);
   const tenant = current.tenants.find((t) => t.id === updatedUnit.tenantId);
+  const effectiveLeaseStart = overrideLeaseStartIso ?? tenant?.leaseStart;
 
   for (const ob of current.obligations) {
     if (
@@ -1286,7 +1353,7 @@ function queueUnpaidCurrentCycleObligationUpdates(
       monthlyRentRupees: updatedUnit.monthlyRent,
       utilityShareRupees: updatedUnit.utilityPending,
       maintenanceRupees: updatedUnit.monthlyMaintenance,
-      leaseStartIso: tenant?.leaseStart,
+      leaseStartIso: effectiveLeaseStart,
       referenceDateIso: todayIso,
     });
     batch.update(
@@ -1606,6 +1673,8 @@ export async function onboardCloudTenant(
     leaseStart: string;
     leaseEnd: string;
     escalationPercent: number;
+    gstRate?: GstRateOption;
+    gstMode?: GstCalculationMode;
     agreementFile?: File;
     idProofFile?: File;
   },
@@ -1710,6 +1779,8 @@ export async function onboardCloudTenant(
         leaseStart: clampStr(params.leaseStart, 32),
         leaseEnd: clampStr(params.leaseEnd, 32),
         escalationPercent: clampNum(params.escalationPercent, 0, 100),
+        gstRate: normalizeGstRate(params.gstRate ?? 0),
+        gstMode: normalizeGstCalculationMode(params.gstMode ?? 'exclusive'),
         status: 'active',
         agreementDocId,
         agreementFileName,
@@ -1781,7 +1852,8 @@ export async function onboardCloudTenant(
       'tenant',
       tenantId,
       `Onboarded ${clampStr(params.name, 100)} to ${params.unit.unitCode}`,
-      params.unit.propertyId
+      params.unit.propertyId,
+      params.unit.id
     );
     await batch.commit();
     return tenantId;
@@ -1802,8 +1874,11 @@ export async function updateCloudTenant(
     occupation: string;
     monthlyRent: number;
     securityDeposit: number;
+    leaseStart: string;
     leaseEnd: string;
     escalationPercent: number;
+    gstRate?: GstRateOption;
+    gstMode?: GstCalculationMode;
     agreementFile?: File;
     idProofFile?: File;
     removeAgreementDoc?: boolean;
@@ -1811,6 +1886,12 @@ export async function updateCloudTenant(
   },
   current: CloudPortfolioState
 ): Promise<void> {
+  const cleanLeaseStart = clampStr(params.leaseStart || params.tenant.leaseStart, 32);
+  const cleanLeaseEnd = clampStr(params.leaseEnd, 32);
+  if (cleanLeaseStart && cleanLeaseEnd && cleanLeaseEnd <= cleanLeaseStart) {
+    throw new Error('Lease end date must be after the move-in / lease start date.');
+  }
+
   let agreementDocId = params.removeAgreementDoc ? null : params.tenant.agreementDocId;
   let agreementFileName = params.removeAgreementDoc ? null : params.tenant.agreementFileName;
   let idProofDocId = params.removeIdProofDoc ? null : params.tenant.idProofDocId;
@@ -1858,8 +1939,11 @@ export async function updateCloudTenant(
       email: clampStr(params.email, 160),
       panNumber: clampStr(params.panNumber.toUpperCase(), 24),
       occupation: clampStr(params.occupation, 120),
-      leaseEnd: clampStr(params.leaseEnd, 32),
+      leaseStart: cleanLeaseStart,
+      leaseEnd: cleanLeaseEnd,
       escalationPercent: clampNum(params.escalationPercent, 0, 100),
+      gstRate: normalizeGstRate(params.gstRate ?? params.tenant.gstRate ?? 0),
+      gstMode: normalizeGstCalculationMode(params.gstMode ?? params.tenant.gstMode ?? 'exclusive'),
       updatedAt: serverTimestamp(),
     };
 
@@ -1889,11 +1973,17 @@ export async function updateCloudTenant(
         securityDeposit: nextDeposit,
         updatedAt: serverTimestamp(),
       });
-      queueUnpaidCurrentCycleObligationUpdates(batch, uid, current, {
-        ...params.unit,
-        monthlyRent: nextRent,
-        securityDeposit: nextDeposit,
-      });
+      queueUnpaidCurrentCycleObligationUpdates(
+        batch,
+        uid,
+        current,
+        {
+          ...params.unit,
+          monthlyRent: nextRent,
+          securityDeposit: nextDeposit,
+        },
+        cleanLeaseStart
+      );
     }
 
     queueActivity(
@@ -1902,8 +1992,9 @@ export async function updateCloudTenant(
       'tenant.updated',
       'tenant',
       params.tenant.id,
-      `Updated tenant "${clampStr(params.name, 100)}"`,
-      params.unit?.propertyId
+      `Updated tenant "${clampStr(params.name, 100)}"${params.unit ? ` (${params.unit.unitCode})` : ''}`,
+      params.unit?.propertyId,
+      params.unit?.id
     );
     await batch.commit();
   } catch (error) {
@@ -2129,6 +2220,8 @@ export async function recordCloudPayment(
     obligationId?: string;
     rentRupees: number;
     utilityRupees: number;
+    gstRate?: number;
+    gstMode?: GstCalculationMode;
     mode: PaymentMode;
     referenceId: string;
     notes: string;
@@ -2146,12 +2239,22 @@ export async function recordCloudPayment(
   ) {
     throw new Error('Rent and utility payment amounts must be valid non-negative numbers.');
   }
-  const cleanRent = Math.round(params.rentRupees);
-  const cleanUtility = Math.round(params.utilityRupees);
-  const validatedTotal = cleanRent + cleanUtility;
-  if (validatedTotal <= 0) {
+  const enteredRent = Math.round(params.rentRupees);
+  const enteredUtility = Math.round(params.utilityRupees);
+  if (enteredRent + enteredUtility <= 0) {
     throw new Error('Payment amount must be greater than ₹0.');
   }
+  const {
+    taxableRent: cleanRent,
+    taxableUtility: cleanUtility,
+    breakdown: gstBreakdown,
+  } = splitTaxablePaymentComponents({
+    rentInput: enteredRent,
+    utilityInput: enteredUtility,
+    gstRate: params.gstRate ?? 0,
+    gstMode: params.gstMode ?? 'exclusive',
+  });
+  const validatedTotal = gstBreakdown.totalWithGst;
   if (current.ledger.some((l) => l.submissionId === params.submissionId)) {
     throw new Error('This payment was already recorded.');
   }
@@ -2215,6 +2318,9 @@ export async function recordCloudPayment(
       rentAmount: cleanRent,
       utilityAmount: cleanUtility,
       totalAmount: validatedTotal,
+      gstApplicable: gstBreakdown.gstApplicable,
+      gstRate: gstBreakdown.gstRate,
+      gstAmount: gstBreakdown.gstAmount,
       mode: params.mode,
       referenceId: clampStr(params.referenceId, 120),
       status: 'paid',
@@ -2304,8 +2410,9 @@ export async function recordCloudPayment(
       'payment.recorded',
       'payment',
       paymentId,
-      `Recorded ₹${validatedTotal.toLocaleString('en-IN')} (${params.mode}) for ${params.unit.unitCode}`,
-      params.unit.propertyId
+      `Recorded ₹${validatedTotal.toLocaleString('en-IN')}${gstBreakdown.gstApplicable ? ` (incl. ${gstBreakdown.gstRate}% GST)` : ''} (${params.mode}) for ${params.unit.unitCode}`,
+      params.unit.propertyId,
+      params.unit.id
     );
     await batch.commit();
     return paymentId;
@@ -2364,6 +2471,9 @@ export async function reverseCloudPayment(
       rentAmount: -Math.abs(target.rentAmount),
       utilityAmount: -Math.abs(target.utilityAmount),
       totalAmount: -Math.abs(target.totalAmount),
+      gstApplicable: target.gstApplicable,
+      gstRate: target.gstRate,
+      gstAmount: target.gstAmount ? -Math.abs(target.gstAmount) : undefined,
       mode: target.mode,
       referenceId: clampStr(
         target.referenceId ? `REV-${target.referenceId}` : `REV-${target.id.slice(-6)}`,
@@ -2455,7 +2565,8 @@ export async function reverseCloudPayment(
       'payment',
       reversalId,
       `Reversed ₹${Math.abs(target.totalAmount).toLocaleString('en-IN')} (${cleanReason})`,
-      target.propertyId
+      target.propertyId,
+      target.unitId
     );
     await batch.commit();
     return reversalId;
@@ -2473,6 +2584,8 @@ export async function addCloudExpense(
     vendorCategory?: string;
     vendorCategoryComments?: string;
     amount: number;
+    gstRate?: number;
+    gstMode?: GstCalculationMode;
     mode: PaymentMode;
     notes: string;
   },
@@ -2498,7 +2611,12 @@ export async function addCloudExpense(
   try {
     const todayIso = toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata');
     const cycleIso = todayIso.slice(0, 7);
-    const cleanAmount = clampNum(params.amount, 1, 100000000);
+    const cleanEnteredAmount = clampNum(params.amount, 1, 100000000);
+    const gstBreakdown = calculateGstBreakdown(
+      cleanEnteredAmount,
+      params.gstRate ?? 0,
+      params.gstMode ?? 'exclusive'
+    );
 
     const batch = writeBatch(db);
     batch.set(
@@ -2516,8 +2634,11 @@ export async function addCloudExpense(
         vendorCategory: cleanCategory,
         vendorCategoryComments: cleanComments,
         rentAmount: 0,
-        utilityAmount: cleanAmount,
-        totalAmount: cleanAmount,
+        utilityAmount: gstBreakdown.baseAmountWithoutGst,
+        totalAmount: gstBreakdown.totalWithGst,
+        gstApplicable: gstBreakdown.gstApplicable,
+        gstRate: gstBreakdown.gstRate,
+        gstAmount: gstBreakdown.gstAmount,
         mode: params.mode,
         referenceId: cleanPayee.slice(0, 32),
         status: 'paid',
@@ -2537,8 +2658,9 @@ export async function addCloudExpense(
       'expense.logged',
       'expense',
       expenseId,
-      `Logged ${cleanCategory ? `${cleanCategory} · ` : ''}${params.entryType} ₹${cleanAmount.toLocaleString('en-IN')} for ${params.unit.unitCode}`,
-      params.unit.propertyId
+      `Logged ${cleanCategory ? `${cleanCategory} · ` : ''}${params.entryType} ₹${gstBreakdown.totalWithGst.toLocaleString('en-IN')}${gstBreakdown.gstApplicable ? ` (incl. ${gstBreakdown.gstRate}% GST)` : ''} for ${params.unit.unitCode}`,
+      params.unit.propertyId,
+      params.unit.id
     );
     await batch.commit();
     return expenseId;
@@ -2557,6 +2679,8 @@ export async function updateCloudExpense(
     vendorCategory?: string;
     vendorCategoryComments?: string;
     amount: number;
+    gstRate?: number;
+    gstMode?: GstCalculationMode;
     mode: PaymentMode;
     date: string;
     notes: string;
@@ -2582,7 +2706,12 @@ export async function updateCloudExpense(
   try {
     const cleanDate = normalizeDateIso(params.date);
     const cycleIso = cleanDate.slice(0, 7);
-    const cleanAmount = clampNum(params.amount, 1, 100000000);
+    const cleanEnteredAmount = clampNum(params.amount, 1, 100000000);
+    const gstBreakdown = calculateGstBreakdown(
+      cleanEnteredAmount,
+      params.gstRate ?? 0,
+      params.gstMode ?? 'exclusive'
+    );
 
     const batch = writeBatch(db);
     batch.update(doc(db, 'users', uid, 'ledger', params.entry.id), {
@@ -2595,8 +2724,11 @@ export async function updateCloudExpense(
       date: cleanDate,
       billingCycle: formatBillingCycleLabel(cycleIso),
       billingCycleIso: cycleIso,
-      utilityAmount: cleanAmount,
-      totalAmount: cleanAmount,
+      utilityAmount: gstBreakdown.baseAmountWithoutGst,
+      totalAmount: gstBreakdown.totalWithGst,
+      gstApplicable: gstBreakdown.gstApplicable,
+      gstRate: gstBreakdown.gstRate,
+      gstAmount: gstBreakdown.gstAmount,
       mode: params.mode,
       referenceId: cleanPayee.slice(0, 32),
       notes: clampStr(params.notes, 500),
@@ -2609,8 +2741,9 @@ export async function updateCloudExpense(
       'expense.updated',
       'expense',
       params.entry.id,
-      `Updated ${cleanCategory ? `${cleanCategory} · ` : ''}${params.entryType} to ₹${cleanAmount.toLocaleString('en-IN')} (${params.unit.unitCode})`,
-      params.unit.propertyId
+      `Updated ${cleanCategory ? `${cleanCategory} · ` : ''}${params.entryType} to ₹${gstBreakdown.totalWithGst.toLocaleString('en-IN')}${gstBreakdown.gstApplicable ? ` (incl. ${gstBreakdown.gstRate}% GST)` : ''} (${params.unit.unitCode})`,
+      params.unit.propertyId,
+      params.unit.id
     );
     await batch.commit();
   } catch (error) {
@@ -2977,6 +3110,9 @@ export async function importBackupToCloud(
       name: clampStr(vault.profile?.name, 140) || current.profile.name || 'My Rental Portfolio',
       upiId: clampStr(vault.profile?.upiId, 120),
       pan: clampStr((vault.profile?.pan ?? '').toUpperCase(), 24),
+      gstin: clampStr(formatGstinInput(vault.profile?.gstin ?? ''), 20),
+      gstLegalName: clampStr(vault.profile?.gstLegalName ?? '', 140),
+      defaultGstRate: normalizeGstRate(vault.profile?.defaultGstRate ?? 0),
       lastBackupAtIso: new Date().toISOString(),
       updatedAt: serverTimestamp(),
     };
@@ -3100,6 +3236,8 @@ export async function importBackupToCloud(
           leaseStart: clampStr(t.leaseStart, 32),
           leaseEnd: clampStr(t.leaseEnd, 32),
           escalationPercent: clampNum(t.escalationPercent, 0, 100),
+          gstRate: t.gstRate !== undefined ? normalizeGstRate(t.gstRate) : undefined,
+          gstMode: t.gstMode !== undefined ? normalizeGstCalculationMode(t.gstMode) : undefined,
           status: isEx ? 'ex_tenant' : 'active',
           agreementDocId: t.agreementDocId ? clampStr(t.agreementDocId, 128) : undefined,
           agreementFileName: t.agreementFileName ? clampStr(t.agreementFileName, 200) : undefined,
@@ -3183,6 +3321,13 @@ export async function importBackupToCloud(
           rentAmount: clampNum(l.rentAmount, -100000000, 100000000),
           utilityAmount: clampNum(l.utilityAmount, -100000000, 100000000),
           totalAmount: clampNum(l.totalAmount, -100000000, 100000000),
+          gstApplicable: typeof l.gstApplicable === 'boolean' ? l.gstApplicable : undefined,
+          gstRate:
+            typeof l.gstRate === 'number' ? clampNum(l.gstRate, 0, 28) : undefined,
+          gstAmount:
+            typeof l.gstAmount === 'number'
+              ? clampNum(l.gstAmount, -100000000, 100000000)
+              : undefined,
           mode: clampStr(l.mode, 40) || 'UPI',
           referenceId: clampStr(l.referenceId, 120),
           status: validStatus,
