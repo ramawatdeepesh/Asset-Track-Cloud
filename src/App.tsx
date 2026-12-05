@@ -213,6 +213,7 @@ export default function App() {
 
   // Sheet states
   const [paymentSheetUnit, setPaymentSheetUnit] = useState<Unit | null>(null);
+  const [paymentSheetMode, setPaymentSheetMode] = useState<'regular' | 'advance'>('regular');
   const [isPaymentSheetOpen, setIsPaymentSheetOpen] = useState(false);
   const [waContext, setWaContext] = useState<{ unit: Unit; tenant: Tenant } | null>(null);
   const [receiptEntry, setReceiptEntry] = useState<LedgerEntry | null>(null);
@@ -567,8 +568,12 @@ export default function App() {
     );
   };
 
-  const handleOpenRecordPayment = (unit: Unit | null = null) => {
+  const handleOpenRecordPayment = (
+    unit: Unit | null = null,
+    mode: 'regular' | 'advance' = 'regular'
+  ) => {
     setPaymentSheetUnit(unit);
+    setPaymentSheetMode(mode);
     setIsPaymentSheetOpen(true);
   };
 
@@ -585,6 +590,9 @@ export default function App() {
     date: string;
     submissionId: string;
     receiptFile?: File;
+    isAdvanceRent?: boolean;
+    advanceStartCycle?: string;
+    advanceMonthsCount?: number;
   }) => {
     if (!cloudUser) return;
     const targetUnit = liveUnits.find((u) => u.id === payload.unitId);
@@ -604,17 +612,19 @@ export default function App() {
       gstRate: payload.gstRate,
       gstMode: payload.gstMode,
     });
+    const isAdvance = Boolean(payload.isAdvanceRent);
     const cycleIso = payload.date.slice(0, 7);
-    const matchedObligation =
-      (payload.obligationId
-        ? liveObligations.find((o) => o.id === payload.obligationId)
-        : undefined) ??
-      selectPaymentTargetObligation({
-        obligations: liveObligations,
-        unitId: targetUnit.id,
-        selectedCycleIso: cycleIso,
-      }) ??
-      undefined;
+    const matchedObligation = isAdvance
+      ? undefined
+      : (payload.obligationId
+          ? liveObligations.find((o) => o.id === payload.obligationId)
+          : undefined) ??
+        selectPaymentTargetObligation({
+          obligations: liveObligations,
+          unitId: targetUnit.id,
+          selectedCycleIso: cycleIso,
+        }) ??
+        undefined;
 
     try {
       const paymentId = await recordCloudPayment(
@@ -634,10 +644,16 @@ export default function App() {
           submissionId: payload.submissionId,
           paidOnDate: payload.date,
           receiptFile: payload.receiptFile,
+          isAdvanceRent: isAdvance,
+          advanceStartCycle: payload.advanceStartCycle,
+          advanceMonthsCount: payload.advanceMonthsCount,
         },
         portfolioStateRef.current
       );
-      const effectiveCycleIso = matchedObligation?.billingCycle ?? cycleIso;
+      const effectiveCycleIso =
+        isAdvance && payload.advanceStartCycle
+          ? payload.advanceStartCycle
+          : matchedObligation?.billingCycle ?? cycleIso;
       const fallbackEntry: LedgerEntry = {
         id: paymentId,
         unitId: targetUnit.id,
@@ -647,7 +663,7 @@ export default function App() {
         billingCycle: formatBillingCycleLabel(effectiveCycleIso),
         billingCycleIso: effectiveCycleIso,
         date: payload.date,
-        entryType: 'Rent & Utility',
+        entryType: isAdvance ? 'Advance Rent' : 'Rent & Utility',
         rentAmount: taxableRent,
         utilityAmount: taxableUtility,
         totalAmount: gstBreakdown.totalWithGst,
@@ -662,8 +678,12 @@ export default function App() {
         receiptStatus: 'posted',
         obligationId: matchedObligation?.id,
       };
+      const monthsCount = Math.max(1, Math.min(12, payload.advanceMonthsCount ?? 1));
+      const toastText = isAdvance
+        ? `Recorded ${formatINR(gstBreakdown.totalWithGst)} advance rent (${monthsCount} ${monthsCount === 1 ? 'month' : 'months'}) for ${targetUnit.unitCode}`
+        : `Saved ${formatINR(gstBreakdown.totalWithGst)}${gstBreakdown.gstApplicable ? ` (incl. ${gstBreakdown.gstRate}% GST)` : ''} for ${targetUnit.unitCode}`;
       showToast(
-        `Saved ${formatINR(gstBreakdown.totalWithGst)}${gstBreakdown.gstApplicable ? ` (incl. ${gstBreakdown.gstRate}% GST)` : ''} for ${targetUnit.unitCode}`,
+        toastText,
         'success',
         {
           label: 'Share Receipt',
@@ -1360,18 +1380,23 @@ export default function App() {
             </button>
           </div>
 
-          <div className="p-4">
-            <button
-              type="button"
-              onClick={() => handleOpenRecordPayment(null)}
-              className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[10px] bg-[#1D4ED8] px-4 text-[13px] font-semibold text-white hover:bg-[#1E40AF] transition-colors shadow-xs"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Record Payment</span>
-            </button>
-          </div>
+          {activeTab !== 'home' && (
+            <div className="p-4">
+              <button
+                type="button"
+                onClick={() => handleOpenRecordPayment(null)}
+                className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[10px] bg-[#1D4ED8] px-4 text-[13px] font-semibold text-white hover:bg-[#1E40AF] transition-colors shadow-xs"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Record Payment</span>
+              </button>
+            </div>
+          )}
 
-          <nav aria-label="Desktop navigation" className="flex-1 space-y-1 px-3">
+          <nav
+            aria-label="Desktop navigation"
+            className={`flex-1 space-y-1 px-3 ${activeTab === 'home' ? 'pt-3' : ''}`}
+          >
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -1464,14 +1489,16 @@ export default function App() {
                   <span>{userInitial}</span>
                 )}
               </button>
-              <button
-                type="button"
-                onClick={() => handleOpenRecordPayment(null)}
-                className="inline-flex h-10 items-center justify-center gap-1 rounded-[8px] bg-[#1D4ED8] px-3 text-[13px] font-semibold text-white hover:bg-[#1E40AF] active:bg-[#1E40AF] transition-colors whitespace-nowrap shrink-0"
-              >
-                <Plus className="h-4 w-4" />
-                <span>Record</span>
-              </button>
+              {activeTab !== 'home' && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenRecordPayment(null)}
+                  className="inline-flex h-10 items-center justify-center gap-1 rounded-[8px] bg-[#1D4ED8] px-3 text-[13px] font-semibold text-white hover:bg-[#1E40AF] active:bg-[#1E40AF] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Record</span>
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -1486,7 +1513,6 @@ export default function App() {
               obligations={liveObligations}
               ledger={liveLedger}
               cashflow={cashflow}
-              onOpenTour={() => setIsTourOpen(true)}
               onRecordPayment={(unit) => handleOpenRecordPayment(unit)}
               onOpenWhatsApp={(unit, tenant) => setWaContext({ unit, tenant })}
               onQuickDial={handleQuickDial}
@@ -1569,9 +1595,11 @@ export default function App() {
               exTenants={liveExTenants}
               units={liveUnits}
               properties={liveProperties}
+              ledger={liveLedger}
               onQuickDial={handleQuickDial}
               onOpenWhatsApp={(unit, tenant) => setWaContext({ unit, tenant })}
               onSelectUnit={(unit) => setDetailUnit(unit)}
+              onAcceptAdvanceRent={(unit) => handleOpenRecordPayment(unit, 'advance')}
               onOnboardTenant={() => {
                 setOnboardUnit(null);
                 setIsOnboardOpen(true);
@@ -1691,6 +1719,7 @@ export default function App() {
           obligations={liveObligations}
           existingEntries={liveLedger}
           initialUnit={paymentSheetUnit}
+          initialMode={paymentSheetMode}
           defaultGstRate={liveProfile.defaultGstRate}
           referenceDateIso={toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata')}
           onSubmit={handleRecordPaymentSubmit}
@@ -1753,6 +1782,7 @@ export default function App() {
           unitLedger={detailLedger}
           photos={livePhotos}
           onRecordPayment={(u) => handleOpenRecordPayment(u)}
+          onAcceptAdvanceRent={(u) => handleOpenRecordPayment(u, 'advance')}
           onAssignTenant={(u) => {
             setOnboardUnit(u);
             setIsOnboardOpen(true);

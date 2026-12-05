@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
+  CalendarClock,
   Camera,
   Check,
   CheckCircle2,
@@ -51,6 +52,7 @@ import {
 } from '../services/localLicense';
 import {
   addMonthsDateOnly,
+  buildAdvanceRentSchedule,
   buildWhatsAppClickToChatUrl,
   buildWhatsAppReminderDraft,
   calculateProratedRentForMoveIn,
@@ -59,6 +61,7 @@ import {
   formatInternationalPhoneForWaMe,
   resolveCycleDueDate,
   selectPaymentTargetObligation,
+  shiftBillingCycle,
   toDateOnlyInTimeZone,
   validateDueDayOfMonth,
 } from '../domain/rentWorkflow';
@@ -147,6 +150,7 @@ interface RecordPaymentSheetProps {
   obligations?: RentObligation[];
   existingEntries?: LedgerEntry[];
   initialUnit: Unit | null;
+  initialMode?: 'regular' | 'advance';
   defaultGstRate?: GstRateOption;
   referenceDateIso?: string;
   onSubmit: (payload: {
@@ -162,6 +166,9 @@ interface RecordPaymentSheetProps {
     date: string;
     submissionId: string;
     receiptFile?: File;
+    isAdvanceRent?: boolean;
+    advanceStartCycle?: string;
+    advanceMonthsCount?: number;
   }) => Promise<void> | void;
 }
 
@@ -180,6 +187,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
   obligations = [],
   existingEntries = [],
   initialUnit,
+  initialMode = 'regular',
   defaultGstRate = 0,
   referenceDateIso,
   onSubmit,
@@ -192,6 +200,47 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
 
   const findUnitObligation = (unitId: string, cycleIso: string): RentObligation | undefined =>
     selectPaymentTargetObligation({ obligations, unitId, selectedCycleIso: cycleIso }) ?? undefined;
+
+  const computeDefaultAdvanceStartCycle = (
+    unitId: string | undefined,
+    todayCycle: string
+  ): string => {
+    const fallbackNext = shiftBillingCycle(todayCycle, 1);
+    if (!unitId) return fallbackNext;
+    let latestCoveredCycle: string | null = null;
+    for (const entry of existingEntries) {
+      if (
+        entry.unitId !== unitId ||
+        entry.entryKind === 'reversal' ||
+        entry.entryKind === 'expense' ||
+        entry.receiptStatus === 'reversed'
+      ) {
+        continue;
+      }
+      if (entry.entryType !== 'Rent & Utility' && entry.entryType !== 'Advance Rent') continue;
+      const c =
+        entry.billingCycleIso && /^\d{4}-\d{2}$/.test(entry.billingCycleIso)
+          ? entry.billingCycleIso
+          : /^\d{4}-\d{2}/.test(entry.date)
+            ? entry.date.slice(0, 7)
+            : '';
+      if (c && c >= todayCycle && (!latestCoveredCycle || c > latestCoveredCycle)) {
+        latestCoveredCycle = c;
+      }
+    }
+    for (const obl of obligations) {
+      if (
+        obl.unitId === unitId &&
+        obl.obligationStatus === 'paid' &&
+        /^\d{4}-\d{2}$/.test(obl.billingCycle) &&
+        obl.billingCycle >= todayCycle &&
+        (!latestCoveredCycle || obl.billingCycle > latestCoveredCycle)
+      ) {
+        latestCoveredCycle = obl.billingCycle;
+      }
+    }
+    return latestCoveredCycle ? shiftBillingCycle(latestCoveredCycle, 1) : fallbackNext;
+  };
 
   const getExpectedWithoutDeposit = (target: Unit, cycleIso: string) => {
     const unitTenant = target.tenantId
@@ -211,6 +260,11 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     occupiedUnits[0] ??
     null;
 
+  const [paymentMode, setPaymentMode] = useState<'regular' | 'advance'>(initialMode);
+  const [advanceStartCycle, setAdvanceStartCycle] = useState<string>(() =>
+    shiftBillingCycle(effectiveRefDate.slice(0, 7), 1)
+  );
+  const [advanceMonthsCount, setAdvanceMonthsCount] = useState<number>(1);
   const [selectedUnitId, setSelectedUnitId] = useState<string>(defaultUnit?.id ?? '');
   const [rentAmount, setRentAmount] = useState<number>(defaultUnit?.monthlyRent ?? 0);
   const [utilityAmount, setUtilityAmount] = useState<number>(defaultUnit?.utilityPending ?? 0);
@@ -227,6 +281,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
   const [errors, setErrors] = useState<{
     amount?: string;
     date?: string;
+    advanceCycle?: string;
     file?: string;
     duplicate?: string;
   }>({});
@@ -243,6 +298,24 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
         : normalizeGstRate(defaultGstRate);
     const calcMode: GstCalculationMode = normalizeGstCalculationMode(unitTenant?.gstMode);
     return { rate, calcMode, unitTenant };
+  };
+
+  const applyAdvanceDefaults = (target: Unit | undefined, monthsCount: number) => {
+    if (!target) {
+      setRentAmount(0);
+      setUtilityAmount(0);
+      return;
+    }
+    const { rate, calcMode } = resolveUnitGstConfig(target);
+    const safeMonths = Math.max(1, Math.min(12, Math.round(monthsCount)));
+    const monthlyBase = Math.max(0, target.monthlyRent) + Math.max(0, target.monthlyMaintenance || 0);
+    const totalBase = monthlyBase * safeMonths;
+    setUtilityAmount(0);
+    if (calcMode === 'inclusive' && rate > 0) {
+      setRentAmount(calculateGstBreakdown(totalBase, rate, 'exclusive').totalWithGst);
+    } else {
+      setRentAmount(totalBase);
+    }
   };
 
   const applyDefaultsForUnit = (target: Unit | undefined, cycleIso = targetCycle) => {
@@ -293,7 +366,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
       initSessionRef.current = null;
       return;
     }
-    const key = `${initialUnit?.id ?? 'default'}|${effectiveRefDate}`;
+    const key = `${initialUnit?.id ?? 'default'}|${initialMode}|${effectiveRefDate}`;
     if (initSessionRef.current === key) return;
     initSessionRef.current = key;
 
@@ -303,7 +376,14 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
       occupiedUnits.find((u) => u.status === 'overdue' || u.status === 'due_soon') ??
       occupiedUnits[0];
     setDate(effectiveRefDate);
+    setPaymentMode(initialMode);
+    const defaultStart = computeDefaultAdvanceStartCycle(target?.id, todayCycle);
+    setAdvanceStartCycle(defaultStart);
+    setAdvanceMonthsCount(1);
     applyDefaultsForUnit(target, todayCycle);
+    if (initialMode === 'advance') {
+      applyAdvanceDefaults(target, 1);
+    }
     setMode('UPI');
     setReferenceId('');
     setNotes('');
@@ -312,13 +392,43 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     setReceiptFile(null);
     setIsSubmitting(false);
     setErrors({});
-  }, [isOpen, initialUnit, occupiedUnits, effectiveRefDate, defaultGstRate]);
+  }, [isOpen, initialUnit, initialMode, occupiedUnits, effectiveRefDate, defaultGstRate]);
 
   const handleUnitChange = (newId: string) => {
     const u = units.find((item) => item.id === newId);
     applyDefaultsForUnit(u);
+    if (paymentMode === 'advance') {
+      setAdvanceStartCycle(computeDefaultAdvanceStartCycle(u?.id, effectiveRefDate.slice(0, 7)));
+      applyAdvanceDefaults(u, advanceMonthsCount);
+    }
     setDuplicateAcknowledged(false);
     setErrors({});
+  };
+
+  const handlePaymentModeChange = (nextMode: 'regular' | 'advance') => {
+    if (nextMode === paymentMode) return;
+    setPaymentMode(nextMode);
+    setDuplicateAcknowledged(false);
+    setErrors({});
+    if (nextMode === 'advance') {
+      const nextStart = computeDefaultAdvanceStartCycle(
+        selectedUnit?.id,
+        effectiveRefDate.slice(0, 7)
+      );
+      setAdvanceStartCycle(nextStart);
+      setAdvanceMonthsCount(1);
+      applyAdvanceDefaults(selectedUnit, 1);
+    } else {
+      applyDefaultsForUnit(selectedUnit, targetCycle);
+    }
+  };
+
+  const handleAdvanceMonthsChange = (nextMonths: number) => {
+    const clamped = Math.max(1, Math.min(12, Math.round(nextMonths)));
+    setAdvanceMonthsCount(clamped);
+    applyAdvanceDefaults(selectedUnit, clamped);
+    setDuplicateAcknowledged(false);
+    setErrors((prev) => ({ ...prev, amount: undefined }));
   };
 
   const selectedUnit = units.find((u) => u.id === selectedUnitId);
@@ -329,18 +439,32 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     ? findUnitObligation(selectedUnit.id, targetCycle)
     : undefined;
 
-  const totalPaymentAmount = Math.max(0, rentAmount) + Math.max(0, utilityAmount);
+  const isAdvanceMode = paymentMode === 'advance';
+  const effectiveUtilityAmount = isAdvanceMode ? 0 : Math.max(0, utilityAmount);
+  const totalPaymentAmount = Math.max(0, rentAmount) + effectiveUtilityAmount;
   const paymentSplit = useMemo(
     () =>
       splitTaxablePaymentComponents({
         rentInput: rentAmount,
-        utilityInput: utilityAmount,
+        utilityInput: effectiveUtilityAmount,
         gstRate,
         gstMode,
       }),
-    [rentAmount, utilityAmount, gstRate, gstMode]
+    [rentAmount, effectiveUtilityAmount, gstRate, gstMode]
   );
   const gstBreakdown = paymentSplit.breakdown;
+
+  const advanceSchedule = useMemo(() => {
+    if (!isAdvanceMode) return [];
+    const safeStart = /^\d{4}-\d{2}$/.test(advanceStartCycle)
+      ? advanceStartCycle
+      : shiftBillingCycle(effectiveRefDate.slice(0, 7), 1);
+    return buildAdvanceRentSchedule({
+      startCycleIso: safeStart,
+      monthsCount: advanceMonthsCount,
+      totalEnteredAmount: gstBreakdown.totalWithGst,
+    });
+  }, [isAdvanceMode, advanceStartCycle, advanceMonthsCount, gstBreakdown.totalWithGst, effectiveRefDate]);
 
   const obligationDue = activeObligation
     ? activeObligation.amountDue
@@ -421,6 +545,9 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       nextErrors.date = 'Select a valid payment date.';
     }
+    if (isAdvanceMode && !/^\d{4}-\d{2}$/.test(advanceStartCycle)) {
+      nextErrors.advanceCycle = 'Select a valid starting billing month.';
+    }
     if (duplicateCheck.shouldBlock) {
       nextErrors.duplicate = duplicateCheck.reason;
     } else if (duplicateCheck.kind !== 'none' && !duplicateAcknowledged) {
@@ -434,9 +561,9 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     try {
       await onSubmit({
         unitId: selectedUnitId,
-        obligationId: activeObligation?.id,
+        obligationId: isAdvanceMode ? undefined : activeObligation?.id,
         rentAmount: Math.max(0, rentAmount),
-        utilityAmount: Math.max(0, utilityAmount),
+        utilityAmount: effectiveUtilityAmount,
         gstRate,
         gstMode,
         mode,
@@ -445,6 +572,9 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
         date,
         submissionId,
         receiptFile: receiptFile ?? undefined,
+        isAdvanceRent: isAdvanceMode,
+        advanceStartCycle: isAdvanceMode ? advanceStartCycle : undefined,
+        advanceMonthsCount: isAdvanceMode ? advanceMonthsCount : undefined,
       });
       setSubmissionId(makeSubmissionId());
       onClose();
@@ -462,11 +592,13 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     <BottomSheet
       isOpen={isOpen}
       onClose={onClose}
-      title="Record Rent Payment"
+      title={isAdvanceMode ? 'Accept Advance Rent' : 'Record Rent Payment'}
       subtitle={
         tenant
           ? `${tenant.name} · ${selectedUnit?.unitCode}`
-          : 'Log full, partial, or multi-tranche receipt'
+          : isAdvanceMode
+            ? 'Collect upcoming billing months in advance'
+            : 'Log full, partial, or multi-tranche receipt'
       }
       footer={
         <div className="flex items-center gap-3">
@@ -483,7 +615,11 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
             disabled={isSubmitting || !selectedUnitId || duplicateCheck.shouldBlock}
             className="h-12 flex-1 rounded-[8px] bg-[#1D4ED8] px-4 text-[14px] font-semibold text-white hover:bg-[#1E40AF] disabled:bg-[#F1F4F8] disabled:text-[#94A3B8] transition-colors"
           >
-            {isSubmitting ? 'Saving...' : `Record ${formatINR(gstBreakdown.totalWithGst)}`}
+            {isSubmitting
+              ? 'Saving...'
+              : isAdvanceMode
+                ? `Accept Advance ${formatINR(gstBreakdown.totalWithGst)}`
+                : `Record ${formatINR(gstBreakdown.totalWithGst)}`}
           </button>
         </div>
       }
@@ -494,6 +630,33 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
             <strong>No occupied units available.</strong> Onboard a tenant to a rental unit first before recording rent payments.
           </div>
         )}
+
+        {/* Payment Type Switcher: Regular Rent vs Advance Rent */}
+        <div className="grid grid-cols-2 gap-1 rounded-[10px] bg-[#F1F4F8] p-1">
+          <button
+            type="button"
+            onClick={() => handlePaymentModeChange('regular')}
+            className={`min-h-[38px] rounded-[7px] px-3 text-[12.5px] font-semibold transition-colors ${
+              !isAdvanceMode
+                ? 'bg-white text-[#0F172A] elevation-tier-1'
+                : 'text-[#475569] hover:text-[#0F172A]'
+            }`}
+          >
+            Regular Rent
+          </button>
+          <button
+            type="button"
+            onClick={() => handlePaymentModeChange('advance')}
+            className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-[7px] px-3 text-[12.5px] font-semibold transition-colors ${
+              isAdvanceMode
+                ? 'bg-white text-[#3730A3] elevation-tier-1'
+                : 'text-[#475569] hover:text-[#0F172A]'
+            }`}
+          >
+            <CalendarClock className="h-3.5 w-3.5" />
+            <span>Advance Rent</span>
+          </button>
+        </div>
         <div>
           <label htmlFor="pay-unit" className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]">
             Unit &amp; Tenant
@@ -522,8 +685,8 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
           </select>
         </div>
 
-        {/* Obligation Snapshot: Amount Due, Received, Balance, Due Date, Grace Rule */}
-        {selectedUnit && (
+        {/* Obligation Snapshot (Regular Rent) OR Advance Rent Period Selector */}
+        {selectedUnit && !isAdvanceMode && (
           <div className="rounded-[12px] border border-[#E2E8F0] bg-[#F8F9FB] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="text-[12px] font-semibold text-[#0F172A]">
@@ -591,29 +754,142 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-3">
-          <IndianCurrencyInput
-            id="pay-rent"
-            label={gstRate > 0 && gstMode === 'inclusive' ? 'Rent (Incl. GST)' : 'Rent (Excl. GST)'}
-            value={rentAmount}
-            onChange={(val) => {
-              setRentAmount(val);
-              setDuplicateAcknowledged(false);
-              if (val + utilityAmount > 0) setErrors((prev) => ({ ...prev, amount: undefined }));
-            }}
-            required
-          />
-          <IndianCurrencyInput
-            id="pay-utility"
-            label={gstRate > 0 && gstMode === 'inclusive' ? 'Utility (Incl. GST)' : 'Utility (Excl. GST)'}
-            value={utilityAmount}
-            onChange={(val) => {
-              setUtilityAmount(val);
-              setDuplicateAcknowledged(false);
-              if (rentAmount + val > 0) setErrors((prev) => ({ ...prev, amount: undefined }));
-            }}
-          />
-        </div>
+        {selectedUnit && isAdvanceMode && (
+          <div className="rounded-[12px] border border-[#C7D2FE] bg-[#EEF2FF]/70 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#312E81]">
+                <CalendarClock className="h-4 w-4 text-[#4338CA]" />
+                <span>Advance Rent Period</span>
+              </div>
+              <span className="text-[11px] font-semibold text-[#4338CA] tabular-nums">
+                {formatINR(selectedUnit.monthlyRent + (selectedUnit.monthlyMaintenance || 0))}/mo
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label
+                  htmlFor="adv-start-month"
+                  className="mb-1 block text-[11.5px] font-semibold text-[#312E81]"
+                >
+                  Starting Month
+                </label>
+                <input
+                  id="adv-start-month"
+                  type="month"
+                  value={advanceStartCycle}
+                  onChange={(e) => {
+                    setAdvanceStartCycle(e.target.value);
+                    setErrors((prev) => ({ ...prev, advanceCycle: undefined }));
+                  }}
+                  className="asset-input-field h-10 w-full rounded-[8px] border border-[#C7D2FE] bg-white px-3 text-[13px] font-semibold text-[#0F172A] tabular-nums"
+                />
+                <FieldError error={errors.advanceCycle} />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="adv-months-count"
+                  className="mb-1 block text-[11.5px] font-semibold text-[#312E81]"
+                >
+                  Months Covered
+                </label>
+                <select
+                  id="adv-months-count"
+                  value={advanceMonthsCount}
+                  onChange={(e) => handleAdvanceMonthsChange(Number(e.target.value))}
+                  className="asset-input-field h-10 w-full rounded-[8px] border border-[#C7D2FE] bg-white px-3 text-[13px] font-semibold text-[#0F172A]"
+                >
+                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((m) => (
+                    <option key={m} value={m}>
+                      {m} {m === 1 ? 'Month' : 'Months'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[1, 2, 3, 6].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => handleAdvanceMonthsChange(preset)}
+                  className={`h-7 rounded-[6px] border px-2.5 text-[11px] font-semibold transition-colors ${
+                    advanceMonthsCount === preset
+                      ? 'border-[#4338CA] bg-[#4338CA] text-white'
+                      : 'border-[#C7D2FE] bg-white text-[#3730A3] hover:bg-[#E0E7FF]'
+                  }`}
+                >
+                  {preset} {preset === 1 ? 'Mo' : 'Mos'}
+                </button>
+              ))}
+            </div>
+
+            {advanceSchedule.length > 0 && (
+              <div className="border-t border-[#C7D2FE] pt-2.5">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#4338CA]">
+                  Months Settled in Advance
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {advanceSchedule.map((slot) => (
+                    <span
+                      key={slot.billingCycle}
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-[#C7D2FE] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#312E81] tabular-nums"
+                    >
+                      <span>{slot.billingCycleLabel}</span>
+                      <span className="text-[#4338CA]">· {formatINR(slot.enteredAmount)}</span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {isAdvanceMode ? (
+          <div>
+            <IndianCurrencyInput
+              id="pay-rent"
+              label={
+                gstRate > 0 && gstMode === 'inclusive'
+                  ? `Total Advance Rent (${advanceMonthsCount} ${advanceMonthsCount === 1 ? 'Mo' : 'Mos'}, Incl. GST)`
+                  : `Total Advance Rent (${advanceMonthsCount} ${advanceMonthsCount === 1 ? 'Mo' : 'Mos'}, Excl. GST)`
+              }
+              value={rentAmount}
+              onChange={(val) => {
+                setRentAmount(val);
+                setDuplicateAcknowledged(false);
+                if (val > 0) setErrors((prev) => ({ ...prev, amount: undefined }));
+              }}
+              required
+            />
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3">
+            <IndianCurrencyInput
+              id="pay-rent"
+              label={gstRate > 0 && gstMode === 'inclusive' ? 'Rent (Incl. GST)' : 'Rent (Excl. GST)'}
+              value={rentAmount}
+              onChange={(val) => {
+                setRentAmount(val);
+                setDuplicateAcknowledged(false);
+                if (val + utilityAmount > 0) setErrors((prev) => ({ ...prev, amount: undefined }));
+              }}
+              required
+            />
+            <IndianCurrencyInput
+              id="pay-utility"
+              label={gstRate > 0 && gstMode === 'inclusive' ? 'Utility (Incl. GST)' : 'Utility (Excl. GST)'}
+              value={utilityAmount}
+              onChange={(val) => {
+                setUtilityAmount(val);
+                setDuplicateAcknowledged(false);
+                if (rentAmount + val > 0) setErrors((prev) => ({ ...prev, amount: undefined }));
+              }}
+            />
+          </div>
+        )}
         <FieldError error={errors.amount} />
 
         {/* GST Rate Dropdown, Inclusive/Exclusive Mode & Live Breakdown */}
@@ -704,8 +980,8 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
           )}
         </div>
 
-        {/* Live Partial / Paid / Overpayment Projection */}
-        {totalPaymentAmount > 0 && (
+        {/* Live Partial / Paid / Overpayment Projection (Regular Rent only) */}
+        {!isAdvanceMode && totalPaymentAmount > 0 && (
           <div
             className={`rounded-[10px] border px-3 py-2 text-[12px] leading-5 tabular-nums ${
               projectedOverpayment > 0
@@ -798,7 +1074,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
                 const nextCycle = /^\d{4}-\d{2}/.test(nextDate) ? nextDate.slice(0, 7) : prevCycle;
                 setDate(nextDate);
                 setDuplicateAcknowledged(false);
-                if (nextCycle !== prevCycle && selectedUnit) {
+                if (!isAdvanceMode && nextCycle !== prevCycle && selectedUnit) {
                   applyDefaultsForUnit(selectedUnit, nextCycle);
                 }
               }}
@@ -1691,6 +1967,7 @@ interface UnitDetailSheetProps {
   unitLedger: LedgerEntry[];
   photos?: MediaPhoto[];
   onRecordPayment: (unit: Unit) => void;
+  onAcceptAdvanceRent?: (unit: Unit) => void;
   onAssignTenant: (unit: Unit) => void;
   onQuickDial: (tenant: Tenant) => void;
   onEditUnit?: (unit: Unit) => void;
@@ -1729,6 +2006,7 @@ export const UnitDetailSheet: React.FC<UnitDetailSheetProps> = ({
   unitLedger,
   photos = [],
   onRecordPayment,
+  onAcceptAdvanceRent,
   onAssignTenant,
   onQuickDial,
   onEditUnit,
@@ -1878,7 +2156,7 @@ export const UnitDetailSheet: React.FC<UnitDetailSheetProps> = ({
                   <Phone className="h-4 w-4 text-[#475569]" />
                   <span>Call Tenant</span>
                 </button>
-                {unit.status !== 'paid' && (
+                {unit.status !== 'paid' ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -1889,7 +2167,19 @@ export const UnitDetailSheet: React.FC<UnitDetailSheetProps> = ({
                   >
                     Record Rent
                   </button>
-                )}
+                ) : onAcceptAdvanceRent ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onAcceptAdvanceRent(unit);
+                    }}
+                    className="inline-flex h-12 md:h-10 flex-1 items-center justify-center gap-1.5 rounded-[8px] bg-[#3730A3] px-4 text-[14px] font-semibold text-white hover:bg-[#312E81] transition-colors whitespace-nowrap"
+                  >
+                    <CalendarClock className="h-4 w-4" />
+                    <span>Advance Rent</span>
+                  </button>
+                ) : null}
               </>
             ) : (
               <>
@@ -1920,8 +2210,21 @@ export const UnitDetailSheet: React.FC<UnitDetailSheetProps> = ({
               </>
             )}
           </div>
-          {(onViewUnitHistory || onEditUnit || onDeleteUnit || (tenant && onMoveOutTenant) || (tenant && property && onShareEnquiry)) && (
+          {(onViewUnitHistory || onEditUnit || onDeleteUnit || (tenant && onMoveOutTenant) || (tenant && property && onShareEnquiry) || (tenant && unit.status !== 'paid' && onAcceptAdvanceRent)) && (
             <div className="flex flex-wrap items-center gap-2">
+              {tenant && unit.status !== 'paid' && onAcceptAdvanceRent && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onAcceptAdvanceRent(unit);
+                  }}
+                  className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#C7D2FE] bg-[#EEF2FF] px-3 text-[12px] font-semibold text-[#3730A3] hover:bg-[#E0E7FF] transition-colors whitespace-nowrap"
+                >
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  <span>Advance Rent</span>
+                </button>
+              )}
               {onViewUnitHistory && (
                 <button
                   type="button"

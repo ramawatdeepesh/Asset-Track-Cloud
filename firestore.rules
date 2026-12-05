@@ -319,7 +319,7 @@ service cloud.firestore {
         && data.billingCycle is string && data.billingCycle.size() >= 1 && data.billingCycle.size() <= 40
         && isOptionalString(data, 'billingCycleIso', 16)
         && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
-        && data.entryType in ['Rent & Utility', 'Utility Bill', 'Maintenance Expense']
+        && data.entryType in ['Rent & Utility', 'Advance Rent', 'Utility Bill', 'Maintenance Expense']
         && isOptionalString(data, 'vendorCategory', 80)
         && isOptionalString(data, 'vendorCategoryComments', 240)
         && data.rentAmount is number && data.rentAmount >= -100000000 && data.rentAmount <= 100000000

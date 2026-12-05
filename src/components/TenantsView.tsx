@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CalendarClock,
   FileText,
   History,
   LogOut,
@@ -12,7 +13,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { GstRateOption, Property, Tenant, Unit } from '../types/assetTrack';
+import { GstRateOption, LedgerEntry, Property, Tenant, Unit } from '../types/assetTrack';
 import {
   formatDisplayINR,
   formatIndianDate,
@@ -25,7 +26,11 @@ import {
   normalizeGstRate,
 } from '../utils/gst';
 import { filterTenantsByQuery } from '../utils/tenantSearch';
-import { buildWhatsAppClickToChatUrl } from '../domain/rentWorkflow';
+import {
+  buildWhatsAppClickToChatUrl,
+  formatBillingCycleLabel,
+  toDateOnlyInTimeZone,
+} from '../domain/rentWorkflow';
 import { StatusBadge } from './StatusBadge';
 import { EmptyState } from './StateViews';
 
@@ -34,9 +39,11 @@ interface TenantsViewProps {
   exTenants?: Tenant[];
   units: Unit[];
   properties: Property[];
+  ledger?: LedgerEntry[];
   onQuickDial: (tenant: Tenant) => void;
   onOpenWhatsApp: (unit: Unit, tenant: Tenant) => void;
   onSelectUnit: (unit: Unit) => void;
+  onAcceptAdvanceRent?: (unit: Unit) => void;
   onOnboardTenant: () => void;
   onEditTenant: (tenant: Tenant) => void;
   onDeleteTenant: (tenant: Tenant) => void;
@@ -52,9 +59,11 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
   exTenants = [],
   units,
   properties,
+  ledger = [],
   onQuickDial,
   onOpenWhatsApp,
   onSelectUnit,
+  onAcceptAdvanceRent,
   onOnboardTenant,
   onEditTenant,
   onDeleteTenant,
@@ -68,6 +77,35 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
 
   const unitMap = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
   const propertyMap = useMemo(() => new Map(properties.map((p) => [p.id, p])), [properties]);
+
+  const advancePaidByUnit = useMemo(() => {
+    const todayCycleIso = toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata').slice(0, 7);
+    const map = new Map<string, string[]>();
+    for (const entry of ledger) {
+      if (
+        entry.entryType !== 'Advance Rent' ||
+        entry.entryKind === 'reversal' ||
+        entry.receiptStatus === 'reversed'
+      ) {
+        continue;
+      }
+      const cycleIso =
+        entry.billingCycleIso && /^\d{4}-\d{2}$/.test(entry.billingCycleIso)
+          ? entry.billingCycleIso
+          : /^\d{4}-\d{2}/.test(entry.date)
+            ? entry.date.slice(0, 7)
+            : '';
+      if (!cycleIso || cycleIso < todayCycleIso) continue;
+      const list = map.get(entry.unitId) ?? [];
+      if (!list.includes(cycleIso)) list.push(cycleIso);
+      map.set(entry.unitId, list);
+    }
+    for (const [uid, cycles] of map.entries()) {
+      cycles.sort();
+      map.set(uid, cycles);
+    }
+    return map;
+  }, [ledger]);
 
   const hasQuery = search.trim().length > 0;
 
@@ -527,6 +565,27 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                   );
                 })()}
 
+                {/* Advance Rent Paid Indicator */}
+                {!isExTenant && unit && (() => {
+                  const advCycles = advancePaidByUnit.get(unit.id);
+                  if (!advCycles || advCycles.length === 0) return null;
+                  const rangeLabel =
+                    advCycles.length === 1
+                      ? formatBillingCycleLabel(advCycles[0])
+                      : `${formatBillingCycleLabel(advCycles[0])} – ${formatBillingCycleLabel(advCycles[advCycles.length - 1])}`;
+                  return (
+                    <div className="mt-2.5 flex items-center justify-between gap-2 rounded-[8px] border border-[#C7D2FE] bg-[#EEF2FF] px-2.5 py-2 text-[11.5px] font-semibold text-[#312E81]">
+                      <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                        <CalendarClock className="h-3.5 w-3.5 shrink-0 text-[#4338CA]" />
+                        <span className="truncate">Advance Paid: {rangeLabel}</span>
+                      </span>
+                      <span className="shrink-0 text-[10.5px] text-[#4338CA] tabular-nums">
+                        {advCycles.length} {advCycles.length === 1 ? 'mo' : 'mos'}
+                      </span>
+                    </div>
+                  );
+                })()}
+
                 {isExTenant && tenant.settlement && (
                   <div className="mt-3 rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FB] p-2.5 text-[11px] space-y-1.5">
                     <div className="flex items-center justify-between font-semibold text-[#0F172A]">
@@ -609,12 +668,12 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="mt-3 flex items-center gap-2 border-t border-[#EDF2F7] pt-3">
+                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#EDF2F7] pt-3">
                   <button
                     type="button"
                     onClick={() => onQuickDial(tenant)}
                     aria-label={`Call ${tenant.name}`}
-                    className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] transition-colors"
+                    className="inline-flex h-11 flex-1 min-w-[84px] items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] transition-colors"
                   >
                     <Phone className="h-3.5 w-3.5 text-[#475569]" />
                     <span>Call</span>
@@ -625,11 +684,22 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                         type="button"
                         onClick={() => onOpenWhatsApp(unit, tenant)}
                         aria-label={`Message ${tenant.name} on WhatsApp`}
-                        className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12px] font-semibold text-[#059669] hover:bg-[#ECFDF5] transition-colors"
+                        className="inline-flex h-11 flex-1 min-w-[100px] items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12px] font-semibold text-[#059669] hover:bg-[#ECFDF5] transition-colors"
                       >
                         <MessageSquare className="h-3.5 w-3.5" />
                         <span>WhatsApp</span>
                       </button>
+                      {onAcceptAdvanceRent && (
+                        <button
+                          type="button"
+                          onClick={() => onAcceptAdvanceRent(unit)}
+                          aria-label={`Accept advance rent from ${tenant.name}`}
+                          className="inline-flex h-11 flex-1 min-w-[120px] items-center justify-center gap-1.5 rounded-[8px] border border-[#C7D2FE] bg-[#EEF2FF] px-3 text-[12px] font-semibold text-[#3730A3] hover:bg-[#E0E7FF] transition-colors whitespace-nowrap"
+                        >
+                          <CalendarClock className="h-3.5 w-3.5" />
+                          <span>Advance Rent</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onSelectUnit(unit)}

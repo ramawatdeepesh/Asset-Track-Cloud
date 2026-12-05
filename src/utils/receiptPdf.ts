@@ -343,7 +343,10 @@ export function buildRentReceiptPdfDoc({
 
   if (entry.rentAmount > 0) {
     lineItems.push({
-      desc: `Monthly Residential / Studio Lease Rent (${unit?.unitCode ?? ''})`,
+      desc:
+        entry.entryType === 'Advance Rent'
+          ? `Advance Lease Rent (${unit?.unitCode ?? ''})`
+          : `Monthly Residential / Studio Lease Rent (${unit?.unitCode ?? ''})`,
       meta: entry.billingCycle,
       amount: entry.rentAmount,
     });

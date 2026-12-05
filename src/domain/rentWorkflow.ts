@@ -632,7 +632,7 @@ export function detectDuplicateOrLikelyDuplicatePayment(params: {
 
   const activeEntries = existingEntries.filter(
     (e) =>
-      e.entryType === 'Rent & Utility' &&
+      (e.entryType === 'Rent & Utility' || e.entryType === 'Advance Rent') &&
       e.entryKind !== 'reversal' &&
       e.receiptStatus !== 'reversed' &&
       e.status === 'paid'
@@ -765,4 +765,42 @@ export function buildWhatsAppClickToChatUrl(rawPhone: string, message: string): 
   const intl = formatInternationalPhoneForWaMe(rawPhone);
   if (!intl) return null;
   return `https://wa.me/${intl}?text=${encodeURIComponent(message)}`;
+}
+
+export interface AdvanceRentMonthAllocation {
+  monthIndex: number;
+  billingCycle: string;
+  billingCycleLabel: string;
+  enteredAmount: number;
+}
+
+/**
+ * Splits a multi-month advance rent payment across consecutive billing cycles
+ * starting at `startCycleIso` (YYYY-MM), preserving exact rupee totals with zero rounding drift.
+ */
+export function buildAdvanceRentSchedule(params: {
+  startCycleIso: string;
+  monthsCount: number;
+  totalEnteredAmount: number;
+}): AdvanceRentMonthAllocation[] {
+  const safeCount = Math.max(1, Math.min(12, Math.round(params.monthsCount || 1)));
+  const safeStart = /^\d{4}-\d{2}$/.test(params.startCycleIso)
+    ? params.startCycleIso
+    : toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata').slice(0, 7);
+  const safeTotal = Math.max(0, Math.round(params.totalEnteredAmount || 0));
+
+  const perMonthFloor = Math.floor(safeTotal / safeCount);
+  const remainder = safeTotal - perMonthFloor * safeCount;
+
+  const schedule: AdvanceRentMonthAllocation[] = [];
+  for (let i = 0; i < safeCount; i += 1) {
+    const cycle = shiftBillingCycle(safeStart, i);
+    schedule.push({
+      monthIndex: i,
+      billingCycle: cycle,
+      billingCycleLabel: formatBillingCycleLabel(cycle),
+      enteredAmount: perMonthFloor + (i === 0 ? remainder : 0),
+    });
+  }
+  return schedule;
 }

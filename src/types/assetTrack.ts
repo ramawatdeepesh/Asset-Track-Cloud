@@ -195,7 +195,7 @@ export interface LedgerEntry {
   billingCycle: string; // e.g. "Nov 2026"
   billingCycleIso?: string; // e.g. "2026-11"
   date: string;         // YYYY-MM-DD
-  entryType: 'Rent & Utility' | 'Utility Bill' | 'Maintenance Expense';
+  entryType: 'Rent & Utility' | 'Advance Rent' | 'Utility Bill' | 'Maintenance Expense';
   vendorCategory?: string;
   vendorCategoryComments?: string;
   rentAmount: number;

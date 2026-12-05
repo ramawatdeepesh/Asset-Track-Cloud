@@ -35,6 +35,7 @@ import {
 } from '../src/utils/contactPicker.ts';
 import {
   addMonthsDateOnly,
+  buildAdvanceRentSchedule,
   buildRentObligationFromLease,
   buildWhatsAppClickToChatUrl,
   calculateProratedRentForMoveIn,
@@ -2499,6 +2500,72 @@ test('QA-MOD-23: Firebase Auth Pending promise assertion detection and error nor
     /Authorized Domains/i
   );
 });
+
+/* ============================================================================
+ * QA-MOD-24: ADVANCE RENT SCHEDULE & DUPLICATE DETECTION
+ * ========================================================================== */
+test('QA-MOD-24: buildAdvanceRentSchedule splits multi-month advance rent across year rollover with exact totals', () => {
+  // 3 months crossing Dec -> Jan -> Feb with non-divisible amount (₹50,000 / 3)
+  const slots = buildAdvanceRentSchedule({
+    startCycleIso: '2026-12',
+    monthsCount: 3,
+    totalEnteredAmount: 50000,
+  });
+  assert.equal(slots.length, 3);
+  assert.deepEqual(
+    slots.map((s) => s.billingCycle),
+    ['2026-12', '2027-01', '2027-02']
+  );
+  assert.equal(
+    slots.reduce((sum, s) => sum + s.enteredAmount, 0),
+    50000
+  );
+  assert.equal(slots[0].enteredAmount, 16668);
+  assert.equal(slots[1].enteredAmount, 16666);
+  assert.equal(slots[2].enteredAmount, 16666);
+
+  // Single month exact pass-through
+  const single = buildAdvanceRentSchedule({
+    startCycleIso: '2027-01',
+    monthsCount: 1,
+    totalEnteredAmount: 25000,
+  });
+  assert.equal(single.length, 1);
+  assert.equal(single[0].billingCycle, '2027-01');
+  assert.equal(single[0].enteredAmount, 25000);
+
+  // Duplicate guard recognizes Advance Rent entries
+  const dup = detectDuplicateOrLikelyDuplicatePayment({
+    submissionId: 'sub_adv_new',
+    unitId: 'u1',
+    amountRupees: 25000,
+    mode: 'UPI',
+    paidOnDate: '2026-12-03',
+    referenceId: 'UTR-ADV-100',
+    existingEntries: [
+      {
+        id: 'pay_adv_1',
+        unitId: 'u1',
+        propertyId: 'p1',
+        tenantName: 'Arjun',
+        billingCycle: 'Jan 2027',
+        billingCycleIso: '2027-01',
+        date: '2026-12-03',
+        entryType: 'Advance Rent',
+        rentAmount: 25000,
+        utilityAmount: 0,
+        totalAmount: 25000,
+        mode: 'UPI',
+        referenceId: 'UTR-ADV-100',
+        status: 'paid',
+        entryKind: 'payment',
+        receiptStatus: 'posted',
+      },
+    ],
+  });
+  assert.equal(dup.kind, 'duplicate_reference');
+});
+
 
 
 

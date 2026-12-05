@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Compass,
   DoorOpen,
   Eye,
   EyeOff,
@@ -51,7 +50,6 @@ interface OverviewViewProps {
   obligations?: RentObligation[];
   ledger?: LedgerEntry[];
   cashflow: MonthlyCashflow[];
-  onOpenTour?: () => void;
   onRecordPayment: (unit: Unit) => void;
   onOpenWhatsApp: (unit: Unit, tenant: Tenant) => void;
   onQuickDial: (tenant: Tenant) => void;
@@ -81,7 +79,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   obligations = [],
   ledger = [],
   cashflow,
-  onOpenTour,
   onRecordPayment,
   onOpenWhatsApp,
   onQuickDial,
@@ -363,17 +360,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {onOpenTour && (
-            <button
-              type="button"
-              onClick={onOpenTour}
-              aria-label="Open application tour guide"
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-2.5 text-[12px] font-semibold text-[#475569] hover:border-[#BFDBFE] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] transition-colors whitespace-nowrap"
-            >
-              <Compass className="h-4 w-4 shrink-0 text-[#1D4ED8]" />
-              <span className="hidden sm:inline">Tour</span>
-            </button>
-          )}
           {onTogglePrivacyMode && (
             <button
               type="button"

@@ -506,7 +506,7 @@
         },
         "entryType": {
           "type": "string",
-          "enum": ["Rent & Utility", "Utility Bill", "Maintenance Expense"]
+          "enum": ["Rent & Utility", "Advance Rent", "Utility Bill", "Maintenance Expense"]
         },
         "vendorCategory": {
           "type": "string",

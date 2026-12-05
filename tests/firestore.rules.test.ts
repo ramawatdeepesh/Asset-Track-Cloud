@@ -135,3 +135,16 @@ test('GST profile fields, tenant leaseStart edits, ledger GST sign invariants, a
   assert.ok(blueprint.entities.ActivityAuditRecord.properties.unitId);
 });
 
+test('Advance Rent entryType is permitted in firestore.rules and firebase-blueprint.json', () => {
+  assert.match(
+    rulesSource,
+    /data\.entryType in \['Rent & Utility', 'Advance Rent', 'Utility Bill', 'Maintenance Expense'\]/
+  );
+  const entryTypeProp = blueprint.entities.LedgerEntry.properties.entryType as {
+    enum?: string[];
+  };
+  assert.ok(Array.isArray(entryTypeProp?.enum));
+  assert.ok(entryTypeProp.enum?.includes('Advance Rent'));
+});
+
+

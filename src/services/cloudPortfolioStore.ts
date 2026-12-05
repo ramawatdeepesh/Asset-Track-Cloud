@@ -16,6 +16,7 @@ import {
   type WriteBatch,
 } from 'firebase/firestore';
 import {
+  buildAdvanceRentSchedule,
   buildRentObligationFromLease,
   calculateProratedRentForMoveIn,
   diffDaysDateOnly,
@@ -2222,6 +2223,9 @@ export async function recordCloudPayment(
     utilityRupees: number;
     gstRate?: number;
     gstMode?: GstCalculationMode;
+    isAdvanceRent?: boolean;
+    advanceStartCycle?: string;
+    advanceMonthsCount?: number;
     mode: PaymentMode;
     referenceId: string;
     notes: string;
@@ -2244,18 +2248,13 @@ export async function recordCloudPayment(
   if (enteredRent + enteredUtility <= 0) {
     throw new Error('Payment amount must be greater than ₹0.');
   }
-  const {
-    taxableRent: cleanRent,
-    taxableUtility: cleanUtility,
-    breakdown: gstBreakdown,
-  } = splitTaxablePaymentComponents({
-    rentInput: enteredRent,
-    utilityInput: enteredUtility,
-    gstRate: params.gstRate ?? 0,
-    gstMode: params.gstMode ?? 'exclusive',
-  });
-  const validatedTotal = gstBreakdown.totalWithGst;
-  if (current.ledger.some((l) => l.submissionId === params.submissionId)) {
+  if (
+    current.ledger.some(
+      (l) =>
+        l.submissionId === params.submissionId ||
+        l.submissionId === `${params.submissionId}_m1`
+    )
+  ) {
     throw new Error('This payment was already recorded.');
   }
 
@@ -2271,6 +2270,220 @@ export async function recordCloudPayment(
     receiptDocId = savedDoc.docId;
     receiptFileName = savedDoc.fileName;
   }
+
+  // Advance Rent Flow: allocate across 1..12 consecutive future cycles atomically
+  if (params.isAdvanceRent) {
+    const tenant = current.tenants.find((t) => t.id === params.tenantId);
+    const paidDateIso = normalizeDateIso(params.paidOnDate);
+    const todayIso = toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata');
+    const currentCycleIso = todayIso.slice(0, 7);
+    const startCycle =
+      params.advanceStartCycle && /^\d{4}-\d{2}$/.test(params.advanceStartCycle)
+        ? params.advanceStartCycle
+        : billingCycleFromIso(paidDateIso);
+    const monthsCount = Math.max(1, Math.min(12, Math.round(params.advanceMonthsCount ?? 1)));
+    const schedule = buildAdvanceRentSchedule({
+      startCycleIso: startCycle,
+      monthsCount,
+      totalEnteredAmount: enteredRent + enteredUtility,
+    });
+
+    const firstPaymentId = makeSecureRandomId('pay');
+    const path = `users/${uid}/ledger/${firstPaymentId}`;
+
+    try {
+      const batch = writeBatch(db);
+      const ledgerWorkingCopy = [...current.ledger];
+      let grandTotalWithGst = 0;
+      let updatedCurrentMonthUiStatus: Unit['status'] | undefined;
+
+      for (let idx = 0; idx < schedule.length; idx += 1) {
+        const slot = schedule[idx];
+        const slotPaymentId = idx === 0 ? firstPaymentId : makeSecureRandomId('pay');
+        const slotUtilityInput = idx === 0 ? Math.min(enteredUtility, slot.enteredAmount) : 0;
+        const slotRentInput = Math.max(0, slot.enteredAmount - slotUtilityInput);
+
+        const {
+          taxableRent: cleanRent,
+          taxableUtility: cleanUtility,
+          breakdown: gstBreakdown,
+        } = splitTaxablePaymentComponents({
+          rentInput: slotRentInput,
+          utilityInput: slotUtilityInput,
+          gstRate: params.gstRate ?? 0,
+          gstMode: params.gstMode ?? 'exclusive',
+        });
+        grandTotalWithGst += gstBreakdown.totalWithGst;
+
+        const targetObId = `ob_${params.unit.id}_${slot.billingCycle}`;
+        const existingObInDb = current.obligations.find((o) => o.id === targetObId);
+        const baseOb =
+          existingObInDb ??
+          buildRentObligationFromLease({
+            id: targetObId,
+            propertyId: params.unit.propertyId,
+            unitId: params.unit.id,
+            leaseId: params.leaseId,
+            tenantId: params.tenantId,
+            billingCycle: slot.billingCycle,
+            dueDayOfMonth: params.unit.dueDayOfMonth || 5,
+            monthlyRentRupees: params.unit.monthlyRent,
+            utilityShareRupees: idx === 0 && slot.billingCycle === currentCycleIso ? params.unit.utilityPending : 0,
+            maintenanceRupees: params.unit.monthlyMaintenance,
+            leaseStartIso: tenant?.leaseStart,
+            referenceDateIso: todayIso,
+          });
+
+        const advanceTag =
+          schedule.length > 1
+            ? `Advance rent (${idx + 1}/${schedule.length} · ${slot.billingCycleLabel})`
+            : `Advance rent (${slot.billingCycleLabel})`;
+        const combinedNotes = params.notes.trim()
+          ? `${advanceTag} · ${params.notes.trim()}`
+          : advanceTag;
+
+        const newEntry: LedgerEntry = {
+          id: slotPaymentId,
+          unitId: params.unit.id,
+          propertyId: params.unit.propertyId,
+          tenantId: params.tenantId || tenant?.id || undefined,
+          tenantName: clampStr(tenant?.name || 'Tenant', 140),
+          billingCycle: slot.billingCycleLabel,
+          billingCycleIso: slot.billingCycle,
+          date: paidDateIso,
+          entryType: 'Advance Rent',
+          rentAmount: cleanRent,
+          utilityAmount: cleanUtility,
+          totalAmount: gstBreakdown.totalWithGst,
+          gstApplicable: gstBreakdown.gstApplicable,
+          gstRate: gstBreakdown.gstRate,
+          gstAmount: gstBreakdown.gstAmount,
+          mode: params.mode,
+          referenceId: clampStr(params.referenceId, 120),
+          status: 'paid',
+          notes: clampStr(combinedNotes, 500),
+          entryKind: 'payment',
+          receiptStatus: 'posted',
+          verificationStatus: 'manual_unverified',
+          submissionId: clampStr(
+            schedule.length > 1 ? `${params.submissionId}_m${idx + 1}` : params.submissionId,
+            128
+          ),
+          receiptDocId,
+          receiptFileName,
+          recordedByName: clampStr(current.profile.name || 'Owner (Cloud)', 140),
+          recordedAtIso: new Date().toISOString(),
+          obligationId: baseOb.id,
+        };
+
+        ledgerWorkingCopy.unshift(newEntry);
+
+        const { obligation: updatedOb } = reconcileObligationWithPayments({
+          obligation: baseOb,
+          entries: ledgerWorkingCopy,
+          referenceDateIso: todayIso,
+        });
+
+        if (slot.billingCycle === currentCycleIso) {
+          updatedCurrentMonthUiStatus = updatedOb.uiStatus;
+        }
+
+        batch.set(
+          doc(db, 'users', uid, 'ledger', slotPaymentId),
+          stripUndefined({
+            ...newEntry,
+            ownerId: uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+
+        if (existingObInDb) {
+          batch.update(
+            doc(db, 'users', uid, 'obligations', updatedOb.id),
+            stripUndefined({
+              leaseId: updatedOb.leaseId,
+              tenantId: updatedOb.tenantId,
+              dueDate: updatedOb.dueDate,
+              amountDue: updatedOb.amountDue,
+              amountReceived: updatedOb.amountReceived,
+              balance: updatedOb.balance,
+              overpaymentCredit: updatedOb.overpaymentCredit,
+              obligationStatus: updatedOb.obligationStatus,
+              uiStatus: updatedOb.uiStatus,
+              paymentCount: updatedOb.paymentCount,
+              isProrated: updatedOb.isProrated,
+              updatedAt: serverTimestamp(),
+            })
+          );
+        } else {
+          batch.set(
+            doc(db, 'users', uid, 'obligations', updatedOb.id),
+            stripUndefined({
+              id: updatedOb.id,
+              ownerId: uid,
+              propertyId: updatedOb.propertyId,
+              unitId: updatedOb.unitId,
+              leaseId: updatedOb.leaseId,
+              tenantId: updatedOb.tenantId,
+              billingCycle: updatedOb.billingCycle,
+              dueDate: updatedOb.dueDate,
+              amountDue: updatedOb.amountDue,
+              amountReceived: updatedOb.amountReceived,
+              balance: updatedOb.balance,
+              overpaymentCredit: updatedOb.overpaymentCredit,
+              obligationStatus: updatedOb.obligationStatus,
+              uiStatus: updatedOb.uiStatus,
+              paymentCount: updatedOb.paymentCount,
+              isProrated: updatedOb.isProrated,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+      }
+
+      batch.update(
+        doc(db, 'users', uid, 'units', params.unit.id),
+        stripUndefined({
+          lastPaidDate: paidDateIso,
+          status: updatedCurrentMonthUiStatus,
+          updatedAt: serverTimestamp(),
+        })
+      );
+
+      const cycleRangeLabel =
+        schedule.length === 1
+          ? schedule[0].billingCycleLabel
+          : `${schedule[0].billingCycleLabel} – ${schedule[schedule.length - 1].billingCycleLabel}`;
+
+      queueActivity(
+        batch,
+        uid,
+        'payment.advance_recorded',
+        `Accepted advance rent ₹${grandTotalWithGst.toLocaleString('en-IN')} (${schedule.length} ${schedule.length === 1 ? 'month' : 'months'}: ${cycleRangeLabel}) from ${tenant?.name || 'Tenant'} for ${params.unit.unitCode}`,
+        'unit',
+        params.unit.id
+      );
+
+      await batch.commit();
+      return firstPaymentId;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+
+  const {
+    taxableRent: cleanRent,
+    taxableUtility: cleanUtility,
+    breakdown: gstBreakdown,
+  } = splitTaxablePaymentComponents({
+    rentInput: enteredRent,
+    utilityInput: enteredUtility,
+    gstRate: params.gstRate ?? 0,
+    gstMode: params.gstMode ?? 'exclusive',
+  });
+  const validatedTotal = gstBreakdown.totalWithGst;
 
   const paymentId = makeSecureRandomId('pay');
   const path = `users/${uid}/ledger/${paymentId}`;
@@ -3292,7 +3505,9 @@ export async function importBackupToCloud(
     const mappedPropId = propIdMap.get(l.propertyId) ?? sanitizeId(l.propertyId, 'prop');
     const mappedUnitId = unitIdMap.get(l.unitId) ?? sanitizeId(l.unitId, 'unit');
     const entryType =
-      l.entryType === 'Utility Bill' || l.entryType === 'Maintenance Expense'
+      l.entryType === 'Utility Bill' ||
+      l.entryType === 'Maintenance Expense' ||
+      l.entryType === 'Advance Rent'
         ? l.entryType
         : 'Rent & Utility';
     const validStatus =
