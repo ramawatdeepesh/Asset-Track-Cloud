@@ -56,6 +56,7 @@ import {
   normalizeGstRate,
   splitTaxablePaymentComponents,
 } from '../utils/gst';
+import { normalizeGoogleMapsUrl } from '../utils/googleMaps';
 import {
   AAD_BACKUP_V2,
   bytesToBase64,
@@ -603,6 +604,10 @@ export function subscribeCloudPortfolio(
               locality: String(data.locality || ''),
               city: String(data.city || ''),
               address: String(data.address || ''),
+              googleMapsUrl:
+                typeof data.googleMapsUrl === 'string' && data.googleMapsUrl
+                  ? normalizeGoogleMapsUrl(data.googleMapsUrl) || undefined
+                  : undefined,
               imageUrl: String(data.imageUrl || ''),
               photoId: typeof data.photoId === 'string' && data.photoId ? data.photoId : undefined,
               propertyType: (data.propertyType || 'Residential') as Property['propertyType'],
@@ -965,6 +970,7 @@ export async function createCloudProperty(
     locality: string;
     city: Property['city'];
     address: string;
+    googleMapsUrl?: string;
     coverPhotoFile?: File;
     coverPhotoCaption?: string;
   }
@@ -982,6 +988,7 @@ export async function createCloudProperty(
   try {
     const cleanName = clampStr(params.name, 140);
     const cleanCity = clampStr(params.city, 80) || 'Bengaluru';
+    const safeGoogleMapsUrl = normalizeGoogleMapsUrl(params.googleMapsUrl);
     const batch = writeBatch(db);
     batch.set(
       doc(db, 'users', uid, 'properties', propId),
@@ -993,6 +1000,7 @@ export async function createCloudProperty(
         locality: clampStr(params.locality, 120),
         city: cleanCity,
         address: clampStr(params.address, 320),
+        googleMapsUrl: safeGoogleMapsUrl || undefined,
         imageUrl: '',
         photoId: coverPhotoId,
         createdAt: serverTimestamp(),
@@ -1041,6 +1049,7 @@ export async function updateCloudProperty(
     locality: string;
     city: Property['city'];
     address: string;
+    googleMapsUrl?: string;
     existingPhotoId?: string;
     coverPhotoFile?: File;
     coverPhotoCaption?: string;
@@ -1058,6 +1067,7 @@ export async function updateCloudProperty(
 
   try {
     const cleanName = clampStr(params.name, 140);
+    const safeGoogleMapsUrl = normalizeGoogleMapsUrl(params.googleMapsUrl);
     const batch = writeBatch(db);
     const propPatch: Record<string, unknown> = {
       name: cleanName,
@@ -1065,6 +1075,7 @@ export async function updateCloudProperty(
       locality: clampStr(params.locality, 120),
       city: clampStr(params.city, 80) || 'Bengaluru',
       address: clampStr(params.address, 320),
+      googleMapsUrl: safeGoogleMapsUrl,
       updatedAt: serverTimestamp(),
     };
 
@@ -1681,6 +1692,18 @@ export async function onboardCloudTenant(
   },
   current: CloudPortfolioState
 ): Promise<string> {
+  // Prevent overwriting or silently displacing an active tenant on an already rented unit
+  const liveUnit = current.units.find((u) => u.id === params.unit.id) ?? params.unit;
+  const activeTenantOnUnit = current.tenants.find(
+    (t) => t.status !== 'ex_tenant' && (t.unitId === liveUnit.id || t.id === liveUnit.tenantId)
+  );
+  if (liveUnit.tenantId || liveUnit.status !== 'vacant' || activeTenantOnUnit) {
+    const occupantLabel = activeTenantOnUnit ? ` by ${activeTenantOnUnit.name}` : '';
+    throw new Error(
+      `Unit ${liveUnit.unitCode} is already rented${occupantLabel}. Complete Move-Out for the current tenant before onboarding a new tenant.`
+    );
+  }
+
   let agreementDocId: string | undefined;
   let agreementFileName: string | undefined;
   let idProofDocId: string | undefined;
@@ -1740,23 +1763,7 @@ export async function onboardCloudTenant(
       referenceDateIso: todayIso,
     });
 
-    const prop = current.properties.find((p) => p.id === params.unit.propertyId);
     const batch = writeBatch(db);
-
-    for (const displaced of current.tenants.filter((t) => t.unitId === params.unit.id)) {
-      batch.update(
-        doc(db, 'users', uid, 'tenants', displaced.id),
-        stripUndefined({
-          status: 'ex_tenant',
-          unitId: '',
-          vacatedAtIso: todayIso,
-          lastUnitId: params.unit.id,
-          lastUnitCode: clampStr(params.unit.unitCode, 60) || undefined,
-          lastPropertyName: clampStr(prop?.name, 140) || undefined,
-          updatedAt: serverTimestamp(),
-        })
-      );
-    }
 
     batch.set(
       doc(db, 'users', uid, 'tenants', tenantId),
@@ -2013,6 +2020,14 @@ export async function removeCloudTenant(
 ): Promise<void> {
   const path = `users/${uid}/tenants/${params.tenant.id}`;
   try {
+    const tenantRef = doc(db, 'users', uid, 'tenants', params.tenant.id);
+    const liveTenantSnap = await getDoc(tenantRef);
+    if (!liveTenantSnap.exists()) {
+      throw new Error('Tenant record was not found. Refresh and try again.');
+    }
+    const liveTenantData = liveTenantSnap.data() as DocumentData;
+    const isAlreadyExTenant = liveTenantData.status === 'ex_tenant';
+
     const unit = current.units.find(
       (u) => u.id === params.tenant.unitId || u.tenantId === params.tenant.id
     );
@@ -2040,19 +2055,21 @@ export async function removeCloudTenant(
 
     const batch = writeBatch(db);
 
-    batch.update(
-      doc(db, 'users', uid, 'tenants', params.tenant.id),
-      stripUndefined({
-        status: 'ex_tenant',
-        unitId: '',
-        vacatedAtIso: cleanSettlement?.moveOutDateIso || todayIso,
-        lastUnitId: unit?.id || params.tenant.unitId || undefined,
-        lastUnitCode: clampStr(unit?.unitCode || params.tenant.lastUnitCode, 60) || undefined,
-        lastPropertyName: clampStr(prop?.name || params.tenant.lastPropertyName, 140) || undefined,
-        settlement: cleanSettlement,
-        updatedAt: serverTimestamp(),
-      })
-    );
+    if (!isAlreadyExTenant) {
+      batch.update(
+        tenantRef,
+        stripUndefined({
+          status: 'ex_tenant',
+          unitId: '',
+          vacatedAtIso: cleanSettlement?.moveOutDateIso || todayIso,
+          lastUnitId: unit?.id || params.tenant.unitId || undefined,
+          lastUnitCode: clampStr(unit?.unitCode || params.tenant.lastUnitCode, 60) || undefined,
+          lastPropertyName: clampStr(prop?.name || params.tenant.lastPropertyName, 140) || undefined,
+          settlement: cleanSettlement,
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
 
     for (const u of current.units) {
       if (u.tenantId === params.tenant.id) {
@@ -2142,7 +2159,8 @@ export async function removeCloudTenant(
       'tenant',
       params.tenant.id,
       auditSummary,
-      unit?.propertyId
+      unit?.propertyId,
+      unit?.id
     );
     await batch.commit();
   } catch (error) {
@@ -2461,8 +2479,10 @@ export async function recordCloudPayment(
         batch,
         uid,
         'payment.advance_recorded',
+        'payment',
+        firstPaymentId,
         `Accepted advance rent ₹${grandTotalWithGst.toLocaleString('en-IN')} (${schedule.length} ${schedule.length === 1 ? 'month' : 'months'}: ${cycleRangeLabel}) from ${tenant?.name || 'Tenant'} for ${params.unit.unitCode}`,
-        'unit',
+        params.unit.propertyId,
         params.unit.id
       );
 
@@ -3355,19 +3375,24 @@ export async function importBackupToCloud(
         : 'Residential';
     const rawImageUrl = clampStr(p.imageUrl, 500);
     const safeImageUrl = /^https:\/\//i.test(rawImageUrl) ? rawImageUrl : '';
+    const safeGoogleMapsUrl = normalizeGoogleMapsUrl(p.googleMapsUrl);
     propOps.push((b) =>
-      b.set(doc(db, 'users', uid, 'properties', cleanId), {
-        id: cleanId,
-        ownerId: uid,
-        name: clampStr(p.name, 140) || 'Property',
-        locality: clampStr(p.locality, 120),
-        city: clampStr(p.city, 80) || 'Bengaluru',
-        address: clampStr(p.address, 320),
-        imageUrl: safeImageUrl,
-        propertyType: propType,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
+      b.set(
+        doc(db, 'users', uid, 'properties', cleanId),
+        stripUndefined({
+          id: cleanId,
+          ownerId: uid,
+          name: clampStr(p.name, 140) || 'Property',
+          locality: clampStr(p.locality, 120),
+          city: clampStr(p.city, 80) || 'Bengaluru',
+          address: clampStr(p.address, 320),
+          googleMapsUrl: safeGoogleMapsUrl || undefined,
+          imageUrl: safeImageUrl,
+          propertyType: propType,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      )
     );
   }
   await commitInChunks(propOps, OperationType.CREATE, `users/${uid}/properties`);

@@ -147,4 +147,18 @@ test('Advance Rent entryType is permitted in firestore.rules and firebase-bluepr
   assert.ok(entryTypeProp.enum?.includes('Advance Rent'));
 });
 
+test('Property googleMapsUrl is validated with https:// and synced in blueprint', () => {
+  assert.match(rulesSource, /isOptionalString\(data, 'googleMapsUrl', 500\)/);
+  assert.match(rulesSource, /data\.googleMapsUrl\.matches\('\^https:\/\/\.\*'\)/);
+  assert.match(rulesSource, /'address', 'googleMapsUrl', 'imageUrl', 'photoId', 'propertyType', 'updatedAt'/);
+  assert.ok(blueprint.entities.Property.properties.googleMapsUrl);
+});
+
+test('Optional string and number helpers tolerate null values for safe tenant move-out updates', () => {
+  assert.match(rulesSource, /function isOptionalString\(data, key, maxLen\)\s*\{\s*return !\(key in data\) \|\| data\[key\] == null \|\|/);
+  assert.match(rulesSource, /function isOptionalNumber\(data, key, minVal, maxVal\)\s*\{\s*return !\(key in data\) \|\| data\[key\] == null \|\|/);
+  assert.match(rulesSource, /'status', 'unitId', 'vacatedAtIso', 'lastUnitId', 'lastUnitCode',\s*'lastPropertyName', 'settlement', 'updatedAt'/);
+});
+
+
 

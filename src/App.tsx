@@ -4,7 +4,6 @@ import {
   Building2,
   Home,
   MoreHorizontal,
-  Plus,
   ReceiptIndianRupee,
   Users,
 } from 'lucide-react';
@@ -836,6 +835,7 @@ export default function App() {
     locality: string;
     city: Property['city'];
     address: string;
+    googleMapsUrl?: string;
     coverPhotoFile?: File;
   }) => {
     if (!cloudUser) return;
@@ -1061,6 +1061,7 @@ export default function App() {
     locality: string;
     city: Property['city'];
     address: string;
+    googleMapsUrl?: string;
     existingPhotoId?: string;
     coverPhotoFile?: File;
     removeCoverPhoto?: boolean;
@@ -1380,22 +1381,9 @@ export default function App() {
             </button>
           </div>
 
-          {activeTab !== 'home' && (
-            <div className="p-4">
-              <button
-                type="button"
-                onClick={() => handleOpenRecordPayment(null)}
-                className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[10px] bg-[#1D4ED8] px-4 text-[13px] font-semibold text-white hover:bg-[#1E40AF] transition-colors shadow-xs"
-              >
-                <Plus className="h-4 w-4" />
-                <span>Record Payment</span>
-              </button>
-            </div>
-          )}
-
           <nav
             aria-label="Desktop navigation"
-            className={`flex-1 space-y-1 px-3 ${activeTab === 'home' ? 'pt-3' : ''}`}
+            className="flex-1 space-y-1 px-3 pt-3"
           >
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -1489,16 +1477,6 @@ export default function App() {
                   <span>{userInitial}</span>
                 )}
               </button>
-              {activeTab !== 'home' && (
-                <button
-                  type="button"
-                  onClick={() => handleOpenRecordPayment(null)}
-                  className="inline-flex h-10 items-center justify-center gap-1 rounded-[8px] bg-[#1D4ED8] px-3 text-[13px] font-semibold text-white hover:bg-[#1E40AF] active:bg-[#1E40AF] transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Plus className="h-4 w-4" />
-                  <span>Record</span>
-                </button>
-              )}
             </div>
           </div>
         </header>

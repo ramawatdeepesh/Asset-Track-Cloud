@@ -385,14 +385,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               )}
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onNavigateTab('payments')}
-            className="inline-flex min-h-[44px] items-center gap-1 pl-1 text-[13px] font-semibold text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap"
-          >
-            <span>Payments</span>
-            <ArrowUpRight className="h-4 w-4" />
-          </button>
         </div>
       </div>
 

@@ -45,7 +45,7 @@ service cloud.firestore {
     }
 
     function isOptionalString(data, key, maxLen) {
-      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
     }
 
     function isOptionalNullableId(data, key) {
@@ -53,7 +53,7 @@ service cloud.firestore {
     }
 
     function isOptionalNumber(data, key, minVal, maxVal) {
-      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
     }
 
     function isValidNotificationPrefs(prefs) {
@@ -161,7 +161,7 @@ service cloud.firestore {
         'imageUrl', 'propertyType', 'createdAt', 'updatedAt'
       ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'name', 'locality', 'city', 'address',
+          'id', 'ownerId', 'name', 'locality', 'city', 'address', 'googleMapsUrl',
           'imageUrl', 'photoId', 'propertyType', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id) && data.id == propertyId
@@ -170,6 +170,8 @@ service cloud.firestore {
         && data.locality is string && data.locality.size() <= 120
         && data.city is string && data.city.size() >= 1 && data.city.size() <= 80
         && data.address is string && data.address.size() <= 320
+        && isOptionalString(data, 'googleMapsUrl', 500)
+        && (!('googleMapsUrl' in data) || data.googleMapsUrl == null || data.googleMapsUrl == '' || data.googleMapsUrl.matches('^https://.*'))
         && data.imageUrl is string && data.imageUrl.size() <= 500
         && (data.imageUrl == '' || data.imageUrl.matches('^https://.*'))
         && isOptionalNullableId(data, 'photoId')
@@ -234,7 +236,7 @@ service cloud.firestore {
         && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
         && data.phone is string && data.phone.size() <= 24
-        && (!('contactNumbers' in data) || isValidContactNumberList(data.contactNumbers))
+        && (!('contactNumbers' in data) || data.contactNumbers == null || isValidContactNumberList(data.contactNumbers))
         && data.email is string && data.email.size() <= 160
         && data.panNumber is string && data.panNumber.size() <= 24
         && data.occupation is string && data.occupation.size() <= 120
@@ -242,8 +244,8 @@ service cloud.firestore {
         && data.leaseStart is string && data.leaseStart.size() <= 32
         && data.leaseEnd is string && data.leaseEnd.size() <= 32
         && data.escalationPercent is number && data.escalationPercent >= 0 && data.escalationPercent <= 100
-        && (!('gstRate' in data) || data.gstRate in [0, 5, 12, 18, 28])
-        && (!('gstMode' in data) || data.gstMode in ['exclusive', 'inclusive'])
+        && (!('gstRate' in data) || data.gstRate == null || data.gstRate in [0, 5, 12, 18, 28])
+        && (!('gstMode' in data) || data.gstMode == null || data.gstMode in ['exclusive', 'inclusive'])
         && data.status in ['active', 'ex_tenant']
         && isOptionalString(data, 'agreementDocId', 128)
         && isOptionalString(data, 'agreementFileName', 200)
@@ -253,7 +255,7 @@ service cloud.firestore {
         && isOptionalString(data, 'lastUnitId', 128)
         && isOptionalString(data, 'lastUnitCode', 60)
         && isOptionalString(data, 'lastPropertyName', 140)
-        && (!('settlement' in data) || isValidSettlement(data.settlement))
+        && (!('settlement' in data) || data.settlement == null || isValidSettlement(data.settlement))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -513,7 +515,7 @@ service cloud.firestore {
           && hasWorkspaceAfter(userId)
           && (
             // Action: Edit Property Metadata & Cover Photo
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'locality', 'city', 'address', 'imageUrl', 'photoId', 'propertyType', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'locality', 'city', 'address', 'googleMapsUrl', 'imageUrl', 'photoId', 'propertyType', 'updatedAt'])
             // Action: Quick Update Property Cover Photo
             || incoming().diff(existing()).affectedKeys().hasOnly(['photoId', 'updatedAt'])
           );

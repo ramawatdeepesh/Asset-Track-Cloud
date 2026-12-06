@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import type { LandlordProfile, MediaPhoto, Property, Unit } from '../types/assetTrack';
 import { formatIndianComma, formatINR } from './formatters';
+import { getShareablePropertyMapUrl } from './googleMaps';
 
 function pdfRupees(amount: number): string {
   const abs = Math.max(0, Math.round(amount));
@@ -54,6 +55,10 @@ export function buildEnquiryListingText(params: {
 
   if (property.address?.trim()) {
     lines.push(`Address: ${property.address.trim()}`);
+  }
+  const mapUrl = getShareablePropertyMapUrl(property);
+  if (mapUrl) {
+    lines.push(`Google Maps: ${mapUrl}`);
   }
   lines.push(`Type: ${property.propertyType}`);
 
@@ -147,9 +152,10 @@ export async function generateEnquiryBrochurePdf(params: {
   let y = 42;
 
   // Summary Info Card
+  const mapUrl = getShareablePropertyMapUrl(property);
   pdf.setFillColor(248, 250, 252);
   pdf.setDrawColor(226, 232, 240);
-  const cardHeight = unit ? 34 : 28;
+  const cardHeight = (unit ? 34 : 28) + (mapUrl ? 7 : 0);
   pdf.roundedRect(margin, y, contentW, cardHeight, 3, 3, 'FD');
 
   pdf.setTextColor(15, 23, 42);
@@ -166,8 +172,17 @@ export async function generateEnquiryBrochurePdf(params: {
   const wrappedAddr = pdf.splitTextToSize(`Address: ${addressText}`, contentW - 8) as string[];
   pdf.text(wrappedAddr.slice(0, 2), margin + 4, y + 13);
 
+  const metricsOffset = mapUrl ? 7 : 0;
+  if (mapUrl) {
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8.5);
+    pdf.setTextColor(29, 78, 216);
+    const mapDisplay = `Google Maps: ${mapUrl.length > 78 ? `${mapUrl.slice(0, 75)}...` : mapUrl}`;
+    pdf.textWithLink(mapDisplay, margin + 4, y + 21, { url: mapUrl });
+  }
+
   if (unit) {
-    const metricsY = y + 23;
+    const metricsY = y + 23 + metricsOffset;
     const cols = [
       { label: 'MONTHLY RENT', value: pdfRupees(unit.monthlyRent) },
       { label: 'MAINTENANCE', value: unit.monthlyMaintenance > 0 ? pdfRupees(unit.monthlyMaintenance) : 'Included' },
@@ -198,7 +213,7 @@ export async function generateEnquiryBrochurePdf(params: {
     pdf.text(
       `Units: ${unitsInProperty.length} total (${vacantCount} available)   ·   Rent Range: ${rentRange}/mo`,
       margin + 4,
-      y + 23
+      y + 23 + metricsOffset
     );
   }
 

@@ -55,6 +55,8 @@ export interface Property {
   locality: string;
   city: string;
   address: string;
+  /** Optional Google Maps location link (https://...) shareable via WhatsApp */
+  googleMapsUrl?: string;
   imageUrl: string;
   photoId?: string;
   propertyType: 'Residential' | 'Commercial' | 'Mixed-Use';

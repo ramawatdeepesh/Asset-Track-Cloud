@@ -8,12 +8,14 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  ExternalLink,
   FileText,
   History,
   ImagePlus,
   Info,
   KeyRound,
   LogOut,
+  MapPin,
   MessageSquare,
   Paperclip,
   Pencil,
@@ -31,6 +33,11 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import {
+  buildGoogleMapsSearchUrl,
+  isValidOptionalGoogleMapsUrl,
+  normalizeGoogleMapsUrl,
+} from '../utils/googleMaps';
 import {
   getLocalReceiptDocument,
   type LocalReceiptDocument,
@@ -2890,6 +2897,7 @@ interface AddPropertyUnitSheetProps {
     locality: string;
     city: Property['city'];
     address: string;
+    googleMapsUrl?: string;
     coverPhotoFile?: File;
   }) => Promise<void> | void;
 }
@@ -2923,6 +2931,7 @@ export const AddPropertyUnitSheet: React.FC<AddPropertyUnitSheetProps> = ({
   const [propCity, setPropCity] = useState<Property['city']>('Bengaluru');
   const [propType, setPropType] = useState<Property['propertyType']>('Residential');
   const [propAddress, setPropAddress] = useState('');
+  const [propGoogleMapsUrl, setPropGoogleMapsUrl] = useState('');
   const [propPhotoDraft, setPropPhotoDraft] = useState<{
     file: File;
     previewUrl: string;
@@ -2936,6 +2945,7 @@ export const AddPropertyUnitSheet: React.FC<AddPropertyUnitSheetProps> = ({
     propName?: string;
     propLocality?: string;
     propAddress?: string;
+    propGoogleMapsUrl?: string;
   }>({});
 
   const initPropUnitRef = useRef<string | null>(null);
@@ -2971,6 +2981,7 @@ export const AddPropertyUnitSheet: React.FC<AddPropertyUnitSheetProps> = ({
     setPropName('');
     setPropLocality('');
     setPropAddress('');
+    setPropGoogleMapsUrl('');
     setPropPhotoDraft((prev) => {
       if (prev) URL.revokeObjectURL(prev.previewUrl);
       return null;
@@ -3016,17 +3027,22 @@ export const AddPropertyUnitSheet: React.FC<AddPropertyUnitSheetProps> = ({
       if (propName.trim().length < 2) nextErrors.propName = 'Enter estate name (min 2 chars).';
       if (propLocality.trim().length < 2) nextErrors.propLocality = 'Enter locality.';
       if (propAddress.trim().length < 5) nextErrors.propAddress = 'Enter full postal address.';
+      if (!isValidOptionalGoogleMapsUrl(propGoogleMapsUrl)) {
+        nextErrors.propGoogleMapsUrl = 'Enter a valid Google Maps link (starting with https://).';
+      }
       setErrors(nextErrors);
       if (Object.keys(nextErrors).length > 0 || !onAddProperty) return;
 
       setIsSubmitting(true);
       try {
+        const normalizedMapUrl = normalizeGoogleMapsUrl(propGoogleMapsUrl);
         await onAddProperty({
           name: propName.trim(),
           propertyType: propType,
           locality: propLocality.trim(),
           city: propCity,
           address: propAddress.trim(),
+          googleMapsUrl: normalizedMapUrl || undefined,
           coverPhotoFile: propPhotoDraft?.file,
         });
         onClose();
@@ -3237,6 +3253,67 @@ export const AddPropertyUnitSheet: React.FC<AddPropertyUnitSheetProps> = ({
                 className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[14px] text-[#0F172A]"
               />
               <FieldError error={errors.propAddress} />
+            </div>
+
+            {/* Optional Google Maps Location Link */}
+            <div>
+              <label
+                htmlFor="prop-google-maps"
+                className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]"
+              >
+                Google Maps Location Link{' '}
+                <span className="font-normal text-[#64748B]">(Optional · Share on WhatsApp)</span>
+              </label>
+              <input
+                id="prop-google-maps"
+                type="url"
+                value={propGoogleMapsUrl}
+                onChange={(e) => {
+                  setPropGoogleMapsUrl(e.target.value);
+                  if (errors.propGoogleMapsUrl) {
+                    setErrors((prev) => ({ ...prev, propGoogleMapsUrl: undefined }));
+                  }
+                }}
+                placeholder="https://maps.app.goo.gl/... or Google Maps link"
+                className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[13.5px] text-[#0F172A]"
+              />
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const generated = buildGoogleMapsSearchUrl({
+                      name: propName,
+                      address: propAddress,
+                      locality: propLocality,
+                      city: propCity,
+                    });
+                    setPropGoogleMapsUrl(generated);
+                    setErrors((prev) => ({ ...prev, propGoogleMapsUrl: undefined }));
+                  }}
+                  className="inline-flex items-center gap-1 rounded-[7px] border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[11.5px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
+                >
+                  <MapPin className="h-3 w-3" />
+                  <span>Auto-fill from Address</span>
+                </button>
+                <a
+                  href={buildGoogleMapsSearchUrl({
+                    name: propName,
+                    address: propAddress,
+                    locality: propLocality,
+                    city: propCity,
+                  })}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-[7px] border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11.5px] font-semibold text-[#475569] hover:bg-[#F8F9FB] hover:text-[#0F172A] transition-colors"
+                >
+                  <span>Find Pin on Google Maps</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+              <FieldError error={errors.propGoogleMapsUrl} />
+              <p className="mt-1 text-[11px] text-[#64748B]">
+                Paste a Google Maps share link or auto-fill from address to share the location directly on WhatsApp.
+              </p>
             </div>
 
             {/* Optional Property Cover Photo */}
@@ -3931,14 +4008,17 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
   defaultGstRate = 0,
   onSubmit,
 }) => {
-  const vacantFirst = useMemo(
-    () =>
-      [...units].sort((a, b) =>
-        a.status === 'vacant' && b.status !== 'vacant' ? -1 : 1
-      ),
+  const vacantUnits = useMemo(
+    () => units.filter((u) => u.status === 'vacant' && !u.tenantId),
     [units]
   );
-  const defaultUnit = initialUnit ?? vacantFirst[0];
+  const occupiedInitialUnit = Boolean(
+    initialUnit && (initialUnit.status !== 'vacant' || initialUnit.tenantId)
+  );
+  const defaultUnit =
+    initialUnit && initialUnit.status === 'vacant' && !initialUnit.tenantId
+      ? initialUnit
+      : vacantUnits[0];
   const todayIst = getTodayIstIso();
 
   const [name, setName] = useState('');
@@ -3958,6 +4038,7 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
   const [idProofFile, setIdProofFile] = useState<File | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errors, setErrors] = useState<{
+    unit?: string;
     name?: string;
     phone?: string;
     email?: string;
@@ -3979,7 +4060,10 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
     initOnboardRef.current = key;
 
     const today = getTodayIstIso();
-    const target = initialUnit ?? vacantFirst[0];
+    const target =
+      initialUnit && initialUnit.status === 'vacant' && !initialUnit.tenantId
+        ? initialUnit
+        : vacantUnits[0];
     if (target) {
       setUnitId(target.id);
       setMonthlyRent(target.monthlyRent);
@@ -4003,11 +4087,12 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
     setIdProofFile(null);
     setIsSubmitting(false);
     setErrors({});
-  }, [isOpen, initialUnit, vacantFirst, defaultGstRate]);
+  }, [isOpen, initialUnit, vacantUnits, defaultGstRate]);
 
   const handleUnitSelect = (id: string) => {
     setUnitId(id);
-    const u = units.find((item) => item.id === id);
+    setErrors((prev) => ({ ...prev, unit: undefined }));
+    const u = vacantUnits.find((item) => item.id === id);
     if (u) {
       setMonthlyRent(u.monthlyRent);
       setSecurityDeposit(u.monthlyRent * 6);
@@ -4071,6 +4156,12 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
 
     const nextErrors: typeof errors = {};
 
+    const selectedVacantUnit = vacantUnits.find((u) => u.id === unitId);
+    if (!selectedVacantUnit) {
+      nextErrors.unit =
+        'Only vacant units can be assigned to a new tenant. Complete Move-Out for occupied units first.';
+    }
+
     if (name.trim().length < 2) {
       nextErrors.name = 'Enter the tenant full name.';
     }
@@ -4095,7 +4186,7 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
     }
 
     setErrors((prev) => ({ ...prev, ...nextErrors }));
-    if (!unitId || Object.keys(nextErrors).length > 0 || errors.agreement || errors.idProof) {
+    if (!selectedVacantUnit || Object.keys(nextErrors).length > 0 || errors.agreement || errors.idProof) {
       return;
     }
 
@@ -4107,7 +4198,7 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
         email: cleanEmail,
         panNumber: cleanPan,
         occupation: occupation.trim() || 'Resident',
-        unitId,
+        unitId: selectedVacantUnit.id,
         monthlyRent: rentGstBreakdown.baseAmountWithoutGst,
         securityDeposit,
         leaseStart,
@@ -4144,7 +4235,7 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
           <button
             type="submit"
             form="onboard-tenant-form"
-            disabled={isSubmitting || !unitId}
+            disabled={isSubmitting || !unitId || vacantUnits.length === 0}
             className="h-12 flex-1 rounded-[8px] bg-[#1D4ED8] px-4 text-[14px] font-semibold text-white hover:bg-[#1E40AF] disabled:bg-[#F1F4F8] disabled:text-[#94A3B8]"
           >
             {isSubmitting ? 'Saving...' : 'Activate Lease'}
@@ -4153,33 +4244,47 @@ export const OnboardTenantSheet: React.FC<OnboardTenantSheetProps> = ({
       }
     >
       <form id="onboard-tenant-form" onSubmit={handleSubmit} noValidate className="space-y-4">
-        {units.length === 0 && (
+        {units.length === 0 ? (
           <div className="rounded-[10px] border border-[#FDE68A] bg-[#FFFBEB] p-3 text-[12px] text-[#92400E]">
             <strong>No rental units available.</strong> Add a property and rental unit first before onboarding a tenant.
           </div>
-        )}
+        ) : vacantUnits.length === 0 ? (
+          <div className="rounded-[10px] border border-[#FDE68A] bg-[#FFFBEB] p-3 text-[12px] text-[#92400E]">
+            <strong>All units are currently rented.</strong> To onboard a new tenant into an occupied unit, complete <strong>Move-Out</strong> for the existing tenant first (or add a new unit).
+          </div>
+        ) : occupiedInitialUnit && initialUnit ? (
+          <div className="rounded-[10px] border border-[#FDE68A] bg-[#FFFBEB] p-3 text-[12px] text-[#92400E]">
+            <strong>{initialUnit.unitCode} is already rented.</strong> Complete Move-Out for its current tenant first, or choose one of your available vacant units below.
+          </div>
+        ) : null}
 
         <div>
           <label htmlFor="ten-unit" className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]">
-            Assign Unit
+            Assign Vacant Unit
           </label>
           <select
             id="ten-unit"
             value={unitId}
-            disabled={units.length === 0}
+            disabled={vacantUnits.length === 0}
             onChange={(e) => handleUnitSelect(e.target.value)}
             className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[14px] text-[#0F172A] disabled:bg-[#F8F9FB] disabled:text-[#94A3B8]"
           >
-            {vacantFirst.length === 0 ? (
-              <option value="">No units available</option>
+            {vacantUnits.length === 0 ? (
+              <option value="">No vacant units available</option>
             ) : (
-              vacantFirst.map((u) => (
+              vacantUnits.map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.unitCode} — {u.title} ({u.status === 'vacant' ? 'Vacant' : 'Replace Lease'})
+                  {u.unitCode} — {u.title} (Vacant)
                 </option>
               ))
             )}
           </select>
+          <FieldError error={errors.unit} />
+          {units.length > vacantUnits.length && vacantUnits.length > 0 && (
+            <p className="mt-1 text-[11px] text-[#64748B]">
+              Already rented units are hidden so existing leases cannot be overwritten.
+            </p>
+          )}
         </div>
 
         <div>
@@ -4657,6 +4762,7 @@ interface EditPropertySheetProps {
     locality: string;
     city: Property['city'];
     address: string;
+    googleMapsUrl?: string;
     existingPhotoId?: string;
     coverPhotoFile?: File;
     removeCoverPhoto?: boolean;
@@ -4675,6 +4781,7 @@ export const EditPropertySheet: React.FC<EditPropertySheetProps> = ({
   const [city, setCity] = useState<Property['city']>('Bengaluru');
   const [locality, setLocality] = useState('');
   const [address, setAddress] = useState('');
+  const [googleMapsUrl, setGoogleMapsUrl] = useState('');
   const [newCoverDraft, setNewCoverDraft] = useState<{ file: File; previewUrl: string } | null>(
     null
   );
@@ -4684,6 +4791,7 @@ export const EditPropertySheet: React.FC<EditPropertySheetProps> = ({
     name?: string;
     locality?: string;
     address?: string;
+    googleMapsUrl?: string;
   }>({});
 
   const initEditPropRef = useRef<string | null>(null);
@@ -4700,6 +4808,7 @@ export const EditPropertySheet: React.FC<EditPropertySheetProps> = ({
     setCity(CITY_OPTIONS.includes(property.city) ? property.city : 'Other');
     setLocality(property.locality);
     setAddress(property.address);
+    setGoogleMapsUrl(property.googleMapsUrl ?? '');
     setNewCoverDraft((prev) => {
       if (prev) URL.revokeObjectURL(prev.previewUrl);
       return null;
@@ -4735,11 +4844,15 @@ export const EditPropertySheet: React.FC<EditPropertySheetProps> = ({
     if (name.trim().length < 2) nextErrors.name = 'Enter estate name (min 2 chars).';
     if (locality.trim().length < 2) nextErrors.locality = 'Enter locality.';
     if (address.trim().length < 5) nextErrors.address = 'Enter full postal address.';
+    if (!isValidOptionalGoogleMapsUrl(googleMapsUrl)) {
+      nextErrors.googleMapsUrl = 'Enter a valid Google Maps link (starting with https://).';
+    }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
     setIsSubmitting(true);
     try {
+      const normalizedMapUrl = normalizeGoogleMapsUrl(googleMapsUrl);
       await onSubmit({
         propertyId: property.id,
         name: name.trim(),
@@ -4747,6 +4860,7 @@ export const EditPropertySheet: React.FC<EditPropertySheetProps> = ({
         locality: locality.trim(),
         city,
         address: address.trim(),
+        googleMapsUrl: normalizedMapUrl,
         existingPhotoId: currentPhoto?.id || property.photoId,
         coverPhotoFile: newCoverDraft?.file,
         removeCoverPhoto: removeExistingPhoto && !newCoverDraft,
@@ -4915,6 +5029,66 @@ export const EditPropertySheet: React.FC<EditPropertySheetProps> = ({
             className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[14px] text-[#0F172A]"
           />
           <FieldError error={errors.address} />
+        </div>
+
+        <div>
+          <label
+            htmlFor="edit-prop-google-maps"
+            className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]"
+          >
+            Google Maps Location Link{' '}
+            <span className="font-normal text-[#64748B]">(Optional · Share on WhatsApp)</span>
+          </label>
+          <input
+            id="edit-prop-google-maps"
+            type="url"
+            value={googleMapsUrl}
+            onChange={(e) => {
+              setGoogleMapsUrl(e.target.value);
+              if (errors.googleMapsUrl) {
+                setErrors((prev) => ({ ...prev, googleMapsUrl: undefined }));
+              }
+            }}
+            placeholder="https://maps.app.goo.gl/... or Google Maps link"
+            className="asset-input-field h-12 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[13.5px] text-[#0F172A]"
+          />
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const generated = buildGoogleMapsSearchUrl({
+                  name,
+                  address,
+                  locality,
+                  city,
+                });
+                setGoogleMapsUrl(generated);
+                setErrors((prev) => ({ ...prev, googleMapsUrl: undefined }));
+              }}
+              className="inline-flex items-center gap-1 rounded-[7px] border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[11.5px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
+            >
+              <MapPin className="h-3 w-3" />
+              <span>Auto-fill from Address</span>
+            </button>
+            <a
+              href={buildGoogleMapsSearchUrl({
+                name,
+                address,
+                locality,
+                city,
+              })}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-[7px] border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11.5px] font-semibold text-[#475569] hover:bg-[#F8F9FB] hover:text-[#0F172A] transition-colors"
+            >
+              <span>Find Pin on Google Maps</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+          <FieldError error={errors.googleMapsUrl} />
+          <p className="mt-1 text-[11px] text-[#64748B]">
+            Shared automatically as a clickable Google Maps link on WhatsApp and enquiry brochures.
+          </p>
         </div>
       </form>
     </BottomSheet>

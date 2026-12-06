@@ -3,10 +3,12 @@ import {
   Building2,
   Camera,
   ChevronRight,
+  ExternalLink,
   History,
   Images,
   MapPin,
   MessageSquare,
+  Navigation,
   Pencil,
   Phone,
   Plus,
@@ -16,6 +18,7 @@ import {
 } from 'lucide-react';
 import { CityFilter, MediaPhoto, Property, Tenant, Unit } from '../types/assetTrack';
 import { formatDisplayINR } from '../utils/formatters';
+import { getShareablePropertyMapUrl } from '../utils/googleMaps';
 import { StatusBadge } from './StatusBadge';
 import { EmptyState } from './StateViews';
 
@@ -176,7 +179,7 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
           className="inline-flex h-11 items-center justify-center gap-1.5 rounded-[8px] bg-[#1D4ED8] px-3.5 text-[13px] font-semibold text-white hover:bg-[#1E40AF] transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="h-4 w-4" />
-          <span>{properties.length === 0 ? 'Add Property' : 'Add Unit'}</span>
+          <span>Add Unit/Properties</span>
         </button>
       </div>
 
@@ -424,6 +427,40 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
                   <p className="mt-0.5 text-[12px] text-[#475569] line-clamp-2">
                     {property.address}
                   </p>
+                  {(() => {
+                    const mapUrl = getShareablePropertyMapUrl(property);
+                    if (!mapUrl) return null;
+                    const waLocationText = [
+                      `${property.name}${property.locality ? `, ${property.locality}` : ''}${property.city ? `, ${property.city}` : ''}`,
+                      property.address ? `Address: ${property.address}` : '',
+                      `Google Maps Location: ${mapUrl}`,
+                    ]
+                      .filter(Boolean)
+                      .join('\n');
+                    return (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <a
+                          href={mapUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-[7px] border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[11.5px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
+                        >
+                          <Navigation className="h-3 w-3 shrink-0" />
+                          <span>Open Google Maps</span>
+                          <ExternalLink className="h-3 w-3 shrink-0 opacity-75" />
+                        </a>
+                        <a
+                          href={`https://wa.me/?text=${encodeURIComponent(waLocationText)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-[7px] border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-1 text-[11.5px] font-semibold text-[#047857] hover:bg-[#D1FAE5] transition-colors"
+                        >
+                          <MessageSquare className="h-3 w-3 shrink-0" />
+                          <span>Share Location</span>
+                        </a>
+                      </div>
+                    );
+                  })()}
 
                   <div className="mt-3 flex items-center justify-between border-t border-[#EDF2F7] pt-2.5">
                     <span className="text-[12px] text-[#475569] tabular-nums">

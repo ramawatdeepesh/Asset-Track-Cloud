@@ -1,22 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Activity,
-  Award,
   Bell,
-  CalendarClock,
-  CheckCircle2,
-  Cloud,
-  Compass,
+  BellOff,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
   Download,
-  FileSpreadsheet,
+  FileBarChart2,
   FileText,
   LogOut,
-  RefreshCw,
   RotateCcw,
-  ShieldCheck,
-  Smartphone,
+  Shield,
   Upload,
-  UserCheck,
+  UserCircle2,
 } from 'lucide-react';
 import {
   ActivityAuditRecord,
@@ -25,49 +22,54 @@ import {
   LocalNotificationPreferences,
 } from '../types/assetTrack';
 import {
-  DEFAULT_NOTIFICATION_PREFERENCES,
   getNotificationPermissionStatus,
-  NotificationPermissionStatus,
   requestNotificationPermission,
-  ScheduledOfflineAlertPreview,
-  sendTestOfflineNotification,
+  type NotificationPermissionStatus,
+  type ScheduledOfflineAlertPreview,
 } from '../services/localNotifications';
-import { formatIndianDate } from '../utils/formatters';
 import {
   formatGstinInput,
-  GST_DROPDOWN_OPTIONS,
+  GST_RATE_OPTIONS,
   isValidGstin,
   normalizeGstRate,
 } from '../utils/gst';
-import { usePWAInstall } from '../hooks/usePWAInstall';
-import { forceCleanReload } from '../services/sessionRefresh';
-import { PWAInstallButton } from './PWAInstallBanner';
-import { FieldError, PermissionDeniedState } from './StateViews';
+import { PWAInstallPromptCard } from './PWAInstallBanner';
 
 interface MoreViewProps {
   profile: LandlordProfile;
   userEmail: string;
   userDisplayName: string;
   userPhotoUrl?: string | null;
-  activityEvents: ActivityAuditRecord[];
+  activityEvents?: ActivityAuditRecord[];
   lastBackupAtIso?: string;
   propertyCount: number;
   unitCount: number;
-  onOpenMonthlyReport?: () => void;
-  notificationPreferences?: LocalNotificationPreferences;
+  onOpenMonthlyReport: () => void;
+  notificationPreferences: LocalNotificationPreferences;
   scheduledAlerts?: ScheduledOfflineAlertPreview[];
   onUpdateNotificationPreferences: (
-    prefs: LocalNotificationPreferences
+    next: LocalNotificationPreferences
   ) => Promise<void> | void;
-  onUpdateProfile: (profile: LandlordProfile) => Promise<void> | void;
+  onUpdateProfile: (next: LandlordProfile) => Promise<void> | void;
   onSignOut: () => Promise<void> | void;
-  onExportBackup: () => Promise<void> | void;
+  onExportBackup: () => void;
   onImportBackup: (rawText: string) => Promise<void> | void;
   onRequestResetAppData: () => void;
-  onOpenLegalDoc?: (tab: 'privacy' | 'terms') => void;
+  onOpenLegalDoc: (tab: 'privacy' | 'terms') => void;
   onOpenTour?: () => void;
-  onInstalledToast: () => void;
-  onToast: (message: string, tone?: 'success' | 'info' | 'error') => void;
+  onInstalledToast?: () => void;
+  onToast: (msg: string, tone?: 'success' | 'info' | 'error') => void;
+}
+
+function formatShortDate(iso?: string): string {
+  if (!iso) return 'Not backed up yet';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Not backed up yet';
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
 }
 
 export const MoreView: React.FC<MoreViewProps> = ({
@@ -75,13 +77,11 @@ export const MoreView: React.FC<MoreViewProps> = ({
   userEmail,
   userDisplayName,
   userPhotoUrl,
-  activityEvents,
   lastBackupAtIso,
   propertyCount,
   unitCount,
   onOpenMonthlyReport,
-  notificationPreferences = DEFAULT_NOTIFICATION_PREFERENCES,
-  scheduledAlerts = [],
+  notificationPreferences,
   onUpdateNotificationPreferences,
   onUpdateProfile,
   onSignOut,
@@ -89,7 +89,6 @@ export const MoreView: React.FC<MoreViewProps> = ({
   onImportBackup,
   onRequestResetAppData,
   onOpenLegalDoc,
-  onOpenTour,
   onInstalledToast,
   onToast,
 }) => {
@@ -101,37 +100,40 @@ export const MoreView: React.FC<MoreViewProps> = ({
   const [defaultGstRate, setDefaultGstRate] = useState<GstRateOption>(
     normalizeGstRate(profile.defaultGstRate ?? 0)
   );
-  const [errors, setErrors] = useState<{
-    name?: string;
-    upiId?: string;
-    pan?: string;
-    gstin?: string;
-  }>({});
+  const [showGstSection, setShowGstSection] = useState(
+    Boolean(profile.gstin || profile.gstLegalName || (profile.defaultGstRate ?? 0) > 0)
+  );
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
-
-  const [isExporting, setIsExporting] = useState(false);
-  const [isImporting, setIsImporting] = useState(false);
-  const [isSendingTestAlert, setIsSendingTestAlert] = useState(false);
+  const [savedFlag, setSavedFlag] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
-  const [isRefreshingSession, setIsRefreshingSession] = useState(false);
 
-  const restoreInputRef = useRef<HTMLInputElement | null>(null);
-  const syncedProfileRef = useRef<string>(
-    `${profile.name}|${profile.upiId}|${profile.pan ?? ''}|${profile.gstin ?? ''}|${profile.gstLegalName ?? ''}|${profile.defaultGstRate ?? 0}`
-  );
+  const [permState, setPermState] = useState<NotificationPermissionStatus>('prompt');
 
   useEffect(() => {
-    const nextSig = `${profile.name}|${profile.upiId}|${profile.pan ?? ''}|${profile.gstin ?? ''}|${profile.gstLegalName ?? ''}|${profile.defaultGstRate ?? 0}`;
-    if (syncedProfileRef.current !== nextSig) {
-      syncedProfileRef.current = nextSig;
-      setName(profile.name);
-      setUpiId(profile.upiId);
-      setPan(profile.pan ?? '');
-      setGstin(profile.gstin ?? '');
-      setGstLegalName(profile.gstLegalName ?? '');
-      setDefaultGstRate(normalizeGstRate(profile.defaultGstRate ?? 0));
-    }
+    let active = true;
+    getNotificationPermissionStatus()
+      .then((status) => {
+        if (active) setPermState(status);
+      })
+      .catch(() => {
+        if (active) setPermState('unsupported');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setName(profile.name);
+    setUpiId(profile.upiId);
+    setPan(profile.pan ?? '');
+    setGstin(profile.gstin ?? '');
+    setGstLegalName(profile.gstLegalName ?? '');
+    setDefaultGstRate(normalizeGstRate(profile.defaultGstRate ?? 0));
   }, [
     profile.name,
     profile.upiId,
@@ -141,729 +143,577 @@ export const MoreView: React.FC<MoreViewProps> = ({
     profile.defaultGstRate,
   ]);
 
-  const [notifPerm, setNotifPerm] = useState<NotificationPermissionStatus>('prompt');
-  const { isInstallable, isInstalled, isIOS } = usePWAInstall();
-
-  useEffect(() => {
-    getNotificationPermissionStatus().then(setNotifPerm).catch(() => {});
-  }, []);
-
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingProfile) return;
 
-    const nextErrors: {
-      name?: string;
-      upiId?: string;
-      pan?: string;
-      gstin?: string;
-    } = {};
-    if (name.trim().length < 3) {
-      nextErrors.name = 'Enter landlord or portfolio name (at least 3 characters).';
-    }
+    const cleanName = name.trim();
     const cleanUpi = upiId.trim();
-    if (cleanUpi && !/^[\w.-]+@[\w.-]+$/.test(cleanUpi)) {
-      nextErrors.upiId = 'Enter a valid UPI VPA (e.g. landlord@icici).';
-    }
     const cleanPan = pan.trim().toUpperCase();
-    if (cleanPan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
-      nextErrors.pan = 'Enter a valid 10-character PAN (e.g. ABCDE1234F) or leave blank.';
-    }
     const cleanGstin = formatGstinInput(gstin);
+    const cleanGstLegalName = gstLegalName.trim();
+
+    if (cleanName.length < 2) {
+      setProfileError('Enter your name (at least 2 characters).');
+      return;
+    }
+    if (cleanUpi && !/^[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}$/.test(cleanUpi)) {
+      setProfileError('Enter a valid UPI ID (e.g. yourname@okicici) or leave it blank.');
+      return;
+    }
+    if (cleanPan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
+      setProfileError('Enter a valid 10-character PAN (e.g. ABCDE1234F) or leave it blank.');
+      return;
+    }
     if (cleanGstin && !isValidGstin(cleanGstin)) {
-      nextErrors.gstin = 'Enter a valid 15-character GSTIN (e.g. 29ABCDE1234F1Z5) or leave blank.';
+      setProfileError('Enter a valid 15-character GSTIN (e.g. 29ABCDE1234F1Z5) or leave it blank.');
+      return;
     }
 
-    setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
-
+    setProfileError(null);
     setIsSavingProfile(true);
     try {
       await onUpdateProfile({
-        name: name.trim(),
+        name: cleanName,
         upiId: cleanUpi,
         pan: cleanPan || undefined,
         gstin: cleanGstin || undefined,
-        gstLegalName: gstLegalName.trim() || undefined,
+        gstLegalName: cleanGstLegalName || undefined,
         defaultGstRate,
       });
+      setSavedFlag(true);
+      window.setTimeout(() => setSavedFlag(false), 2200);
     } catch {
-      // Toast handled by parent
+      setProfileError('Could not save profile right now. Please try again.');
     } finally {
       setIsSavingProfile(false);
     }
   };
 
-  const handleBackupUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setIsImporting(true);
-    try {
-      const text = await file.text();
-      await onImportBackup(text);
-    } catch (err) {
-      onToast(
-        err instanceof Error ? err.message : 'Failed to read backup file',
-        'error'
-      );
-    } finally {
-      setIsImporting(false);
-    }
-  };
-
-  const handleRequestNotifications = async () => {
-    const result = await requestNotificationPermission();
-    setNotifPerm(result);
-    if (result === 'granted') {
-      onToast('Device rent & lease alerts enabled');
-    } else if (result === 'denied') {
-      onToast('Notifications blocked by device settings', 'error');
-    }
-  };
-
-  const handleToggleAlertPref = async (
-    field: 'enabled' | 'rentDueAlerts' | 'overdueAlerts' | 'leaseExpiryAlerts'
+  const handleToggleNotifPref = async (
+    patch: Partial<LocalNotificationPreferences>
   ) => {
-    const nextPrefs: LocalNotificationPreferences = {
+    const next: LocalNotificationPreferences = {
       ...notificationPreferences,
-      [field]: !notificationPreferences[field],
+      ...patch,
     };
-    await onUpdateNotificationPreferences(nextPrefs);
+
+    if (patch.enabled === true && permState === 'prompt') {
+      const granted = await requestNotificationPermission();
+      setPermState(granted);
+    }
+
+    try {
+      await onUpdateNotificationPreferences(next);
+    } catch {
+      onToast('Failed to update reminder settings', 'error');
+    }
   };
 
-  const isDenied = notifPerm === 'denied';
-  const initials = (userDisplayName || userEmail || 'U').trim().charAt(0).toUpperCase();
+  const handleRequestBrowserAlerts = async () => {
+    const res = await requestNotificationPermission();
+    setPermState(res);
+    if (res === 'granted') {
+      onToast('Browser notifications enabled', 'success');
+    } else if (res === 'denied') {
+      onToast('Notifications are blocked in browser settings', 'info');
+    }
+  };
+
+  const handleConfirmSignOut = async () => {
+    if (isSigningOut) return;
+    setIsSigningOut(true);
+    try {
+      await onSignOut();
+    } finally {
+      setIsSigningOut(false);
+      setConfirmSignOut(false);
+    }
+  };
+
+  const userInitial = (userDisplayName || userEmail || profile.name || 'U')
+    .trim()
+    .charAt(0)
+    .toUpperCase();
 
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-[22px] font-bold leading-7 tracking-[-0.015em] text-[#0F172A]">
-          More &amp; Settings
+          Settings
         </h1>
         <p className="text-[12px] text-[#475569]">
-          Cloud sync, free Pro tools, encrypted backups &amp; HRA profile
+          Manage your account, landlord details, reminders, and data
         </p>
       </div>
 
-      {/* Cloud Account & 100% Free Pro Plan */}
-      <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3">
-        <div className="flex items-center justify-between gap-2 border-b border-[#EDF2F7] pb-3">
-          <div className="flex items-center gap-2">
-            <Cloud className="h-4 w-4 text-[#1D4ED8]" />
-            <h2 className="text-[15px] font-semibold text-[#0F172A]">
-              Cloud Account &amp; Pro Plan
-            </h2>
-          </div>
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#059669]">
-            <Award className="h-3.5 w-3.5" />
-            <span>Cloud Pro · 100% Free</span>
-          </span>
-        </div>
-
-        <div className="flex items-center justify-between gap-3 rounded-[10px] border border-[#EDF2F7] bg-[#F8F9FB] px-3 py-2.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            {userPhotoUrl ? (
-              <img
-                src={userPhotoUrl}
-                alt={userDisplayName || 'Google account avatar'}
-                referrerPolicy="no-referrer"
-                className="h-9 w-9 shrink-0 rounded-full border border-[#E2E8F0] object-cover"
-              />
-            ) : (
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#1D4ED8] text-[13px] font-bold text-white">
-                {initials}
-              </div>
-            )}
-            <div className="min-w-0">
-              <div className="truncate text-[13px] font-semibold text-[#0F172A]">
-                {userDisplayName || profile.name}
-              </div>
-              <div className="truncate text-[11px] text-[#475569]">
-                {userEmail}
-              </div>
+      {/* 1. Account Card */}
+      <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3.5">
+        <div className="flex items-center gap-3">
+          {userPhotoUrl ? (
+            <img
+              src={userPhotoUrl}
+              alt={userDisplayName || 'Account avatar'}
+              referrerPolicy="no-referrer"
+              className="h-12 w-12 shrink-0 rounded-full border border-[#E2E8F0] object-cover"
+            />
+          ) : (
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#1D4ED8] text-[16px] font-bold text-white">
+              {userInitial}
+            </div>
+          )}
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[15px] font-semibold text-[#0F172A]">
+              {userDisplayName || profile.name}
+            </div>
+            <div className="truncate text-[12px] text-[#475569]">{userEmail}</div>
+            <div className="mt-0.5 text-[11.5px] font-medium text-[#64748B] tabular-nums">
+              {propertyCount} {propertyCount === 1 ? 'property' : 'properties'} · {unitCount}{' '}
+              {unitCount === 1 ? 'unit' : 'units'}
             </div>
           </div>
 
-          {!confirmSignOut ? (
+          {!confirmSignOut && (
             <button
               type="button"
-              disabled={isSigningOut}
               onClick={() => setConfirmSignOut(true)}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F1F4F8] disabled:opacity-60"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12.5px] font-semibold text-[#475569] hover:border-[#FECACA] hover:bg-[#FEF2F2] hover:text-[#DC2626] transition-colors"
             >
-              <LogOut className="h-3.5 w-3.5 text-[#475569]" />
+              <LogOut className="h-3.5 w-3.5" />
               <span>Sign Out</span>
             </button>
-          ) : (
-            <div className="flex items-center gap-1.5 shrink-0">
+          )}
+        </div>
+
+        {confirmSignOut && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#FECACA] bg-[#FEF2F2] px-3 py-2.5">
+            <span className="text-[12px] font-semibold text-[#991B1B]">
+              Sign out of this account?
+            </span>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={isSigningOut}
                 onClick={() => setConfirmSignOut(false)}
-                className="inline-flex h-9 items-center rounded-[8px] border border-[#E2E8F0] bg-white px-2.5 text-[11.5px] font-semibold text-[#475569]"
+                disabled={isSigningOut}
+                className="h-9 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB]"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                onClick={handleConfirmSignOut}
                 disabled={isSigningOut}
-                onClick={async () => {
-                  setIsSigningOut(true);
-                  try {
-                    await onSignOut();
-                  } finally {
-                    setIsSigningOut(false);
-                    setConfirmSignOut(false);
-                  }
-                }}
-                className="inline-flex h-9 items-center rounded-[8px] bg-[#DC2626] px-2.5 text-[11.5px] font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-60"
+                className="h-9 rounded-[8px] bg-[#DC2626] px-3 text-[12px] font-semibold text-white hover:bg-[#B91C1C] disabled:opacity-60"
               >
-                {isSigningOut ? 'Signing out...' : 'Confirm'}
+                {isSigningOut ? 'Signing out...' : 'Sign Out'}
               </button>
             </div>
-          )}
-        </div>
-
-        <div className="rounded-[10px] border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2.5 space-y-1">
-          <div className="flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#065F46]">
-            <span>All Pro Features Unlocked Forever</span>
-            <span className="tabular-nums">₹0 / Free</span>
           </div>
-          <p className="text-[11.5px] text-[#047857] tabular-nums">
-            Active portfolio: {propertyCount} {propertyCount === 1 ? 'property' : 'properties'} · {unitCount} {unitCount === 1 ? 'unit' : 'units'} · Unlimited properties, units, cloud sync &amp; monthly books.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          disabled={isRefreshingSession}
-          onClick={async () => {
-            setIsRefreshingSession(true);
-            await forceCleanReload();
-          }}
-          className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[8px] border border-[#E2E8F0] bg-[#F8F9FB] px-3 text-[12px] font-semibold text-[#0F172A] hover:bg-[#F1F4F8] transition-colors disabled:opacity-60"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 text-[#1D4ED8] ${isRefreshingSession ? 'animate-spin' : ''}`} />
-          <span>{isRefreshingSession ? 'Refreshing cache & cookies...' : 'Refresh App Cache & Cookies'}</span>
-        </button>
+        )}
       </section>
 
-      {/* Monthly Books & Accounting Reports (Always Unlocked Free) */}
-      {onOpenMonthlyReport && (
-        <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3">
-          <div className="flex items-center justify-between gap-2 border-b border-[#EDF2F7] pb-3">
-            <div className="flex items-center gap-2">
-              <FileSpreadsheet className="h-4 w-4 text-[#1D4ED8]" />
+      {/* Install App Prompt (only shown when browser supports installing) */}
+      <PWAInstallPromptCard onInstalled={onInstalledToast} />
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
+        {/* 2. Landlord Profile & Receipt Details */}
+        <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3.5">
+          <div className="flex items-center gap-2">
+            <UserCircle2 className="h-4 w-4 text-[#1D4ED8]" />
+            <div>
               <h2 className="text-[15px] font-semibold text-[#0F172A]">
-                Monthly Books &amp; Financial Reports
+                Landlord Profile
               </h2>
-            </div>
-            <span className="text-[11px] font-semibold text-[#059669]">
-              Included Free
-            </span>
-          </div>
-
-          <p className="text-[12px] leading-5 text-[#475569]">
-            Generate clean monthly financial statements — property P&amp;L, unit rent roll, operating expenses, separate escrow deposits, and transaction register as A4 PDF or accountant CSV.
-          </p>
-
-          <button
-            type="button"
-            onClick={onOpenMonthlyReport}
-            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[8px] bg-[#1D4ED8] px-4 text-[13px] font-semibold text-white hover:bg-[#1E40AF] transition-colors whitespace-nowrap"
-          >
-            <FileSpreadsheet className="h-4 w-4 shrink-0" />
-            <span>Generate Monthly Report (PDF / CSV)</span>
-          </button>
-        </section>
-      )}
-
-      {/* Cloud Backup Export & Restore */}
-      <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3">
-        <div className="flex items-center justify-between gap-2 border-b border-[#EDF2F7] pb-3">
-          <div className="flex items-center gap-2">
-            <Download className="h-4 w-4 text-[#1D4ED8]" />
-            <h2 className="text-[15px] font-semibold text-[#0F172A]">
-              Cloud Archive &amp; Backup Restore
-            </h2>
-          </div>
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#059669]">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            <span>Live Synced</span>
-          </span>
-        </div>
-        <p className="text-[12px] leading-5 text-[#475569]">
-          Your portfolio syncs continuously to your private Cloud workspace. You can also download a password-encrypted <code className="font-mono">.atbak</code> archive or import an existing backup file directly into your Cloud account.
-          {lastBackupAtIso ? ` Last archive exported on ${formatIndianDate(lastBackupAtIso.slice(0, 10))}.` : ''}
-        </p>
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            disabled={isExporting}
-            onClick={async () => {
-              setIsExporting(true);
-              try {
-                await onExportBackup();
-              } finally {
-                setIsExporting(false);
-              }
-            }}
-            className="inline-flex h-11 items-center justify-center gap-1.5 rounded-[8px] bg-[#1D4ED8] px-3 text-[12.5px] font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-60"
-          >
-            <Download className="h-4 w-4 shrink-0" />
-            <span>{isExporting ? 'Preparing...' : 'Export Encrypted'}</span>
-          </button>
-
-          <input
-            ref={restoreInputRef}
-            type="file"
-            accept=".atbak,application/json,.json"
-            onChange={handleBackupUpload}
-            className="hidden"
-          />
-          <button
-            type="button"
-            disabled={isImporting}
-            onClick={() => restoreInputRef.current?.click()}
-            className="inline-flex h-11 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12.5px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] disabled:opacity-60"
-          >
-            <Upload className="h-4 w-4 shrink-0 text-[#475569]" />
-            <span>{isImporting ? 'Reading...' : 'Import Backup'}</span>
-          </button>
-        </div>
-      </section>
-
-      {/* Install App Card (Browser/PWA only; hidden in native installed app) */}
-      {isInstallable && !isInstalled && !isIOS && (
-        <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3">
-          <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] bg-[#EFF6FF] text-[#1D4ED8]">
-              <Smartphone className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-[15px] font-semibold text-[#0F172A]">Install App</h2>
-              <p className="mt-0.5 text-[12px] leading-4 text-[#475569]">
-                Install Asset Track Cloud on your device for instant standalone launch.
+              <p className="text-[12px] text-[#64748B]">
+                Used on rent receipts, WhatsApp reminders, and reports
               </p>
             </div>
           </div>
-          <PWAInstallButton variant="full" onInstalled={onInstalledToast} />
-        </section>
-      )}
 
-      {/* Landlord, HRA & GST Profile */}
-      <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1">
-        <div className="flex items-center gap-2 border-b border-[#EDF2F7] pb-3">
-          <UserCheck className="h-4 w-4 text-[#1D4ED8]" />
-          <h2 className="text-[15px] font-semibold text-[#0F172A]">
-            Landlord, HRA &amp; GST Profile
-          </h2>
-        </div>
-
-        <form onSubmit={handleSaveProfile} noValidate className="mt-3.5 space-y-3.5">
-          <div>
-            <label htmlFor="profile-name" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
-              Landlord / Portfolio Name
-            </label>
-            <input
-              id="profile-name"
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              aria-invalid={Boolean(errors.name)}
-              className={`asset-input-field h-12 w-full rounded-[8px] border bg-white px-3.5 text-[14px] text-[#0F172A] ${
-                errors.name ? 'border-[#DC2626]' : 'border-[#E2E8F0]'
-              }`}
-            />
-            <FieldError error={errors.name} />
-          </div>
-
-          <div>
-            <label htmlFor="profile-upi" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
-              Collection UPI ID
-            </label>
-            <input
-              id="profile-upi"
-              type="text"
-              value={upiId}
-              onChange={(e) => setUpiId(e.target.value)}
-              placeholder="e.g. landlord@icici"
-              aria-invalid={Boolean(errors.upiId)}
-              className={`asset-input-field h-12 w-full rounded-[8px] border bg-white px-3.5 text-[14px] text-[#0F172A] ${
-                errors.upiId ? 'border-[#DC2626]' : 'border-[#E2E8F0]'
-              }`}
-            />
-            <FieldError error={errors.upiId} />
-          </div>
-
-          <div>
-            <label htmlFor="profile-pan" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
-              Landlord PAN <span className="font-normal text-[#64748B]">(Optional · printed on HRA receipts &gt; ₹1L/yr)</span>
-            </label>
-            <input
-              id="profile-pan"
-              type="text"
-              maxLength={10}
-              value={pan}
-              onChange={(e) => setPan(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-              placeholder="e.g. ABCDE1234F"
-              aria-invalid={Boolean(errors.pan)}
-              className={`asset-input-field h-12 w-full rounded-[8px] border bg-white px-3.5 text-[14px] uppercase tracking-wider text-[#0F172A] tabular-nums ${
-                errors.pan ? 'border-[#DC2626]' : 'border-[#E2E8F0]'
-              }`}
-            />
-            <FieldError error={errors.pan} />
-          </div>
-
-          {/* GST Details Block */}
-          <div className="rounded-[12px] border border-[#E2E8F0] bg-[#F8F9FB] p-3.5 space-y-3">
+          <form onSubmit={handleSaveProfile} noValidate className="space-y-3">
             <div>
-              <h3 className="text-[12.5px] font-semibold text-[#0F172A]">
-                GST Billing Details <span className="font-normal text-[#64748B]">(Optional)</span>
-              </h3>
-              <p className="mt-0.5 text-[11px] leading-4 text-[#64748B]">
-                Printed on GST rent receipts &amp; Monthly Books. Set a default GST slab to pre-fill when recording payments.
-              </p>
-            </div>
-
-            <div>
-              <label htmlFor="profile-gstin" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
-                Landlord GSTIN
+              <label
+                htmlFor="profile-name"
+                className="mb-1 block text-[12.5px] font-semibold text-[#0F172A]"
+              >
+                Your Name
               </label>
               <input
-                id="profile-gstin"
+                id="profile-name"
                 type="text"
-                maxLength={15}
-                value={gstin}
-                onChange={(e) => setGstin(formatGstinInput(e.target.value))}
-                placeholder="e.g. 29ABCDE1234F1Z5"
-                aria-invalid={Boolean(errors.gstin)}
-                className={`asset-input-field h-11 w-full rounded-[8px] border bg-white px-3 text-[13.5px] uppercase tracking-wider text-[#0F172A] tabular-nums ${
-                  errors.gstin ? 'border-[#DC2626]' : 'border-[#E2E8F0]'
-                }`}
-              />
-              <FieldError error={errors.gstin} />
-            </div>
-
-            <div>
-              <label htmlFor="profile-gst-legal" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
-                Registered Business / Trade Name
-              </label>
-              <input
-                id="profile-gst-legal"
-                type="text"
-                maxLength={140}
-                value={gstLegalName}
-                onChange={(e) => setGstLegalName(e.target.value)}
-                placeholder="e.g. Sharma Estates Pvt. Ltd."
-                className="asset-input-field h-11 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13.5px] text-[#0F172A]"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Rajesh Sharma"
+                className="asset-input-field h-11 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3.5 text-[13.5px] text-[#0F172A]"
               />
             </div>
 
             <div>
-              <label htmlFor="profile-default-gst" className="mb-1 block text-[12px] font-semibold text-[#0F172A]">
-                Default GST Dropdown Rate
+              <label
+                htmlFor="profile-upi"
+                className="mb-1 block text-[12.5px] font-semibold text-[#0F172A]"
+              >
+                UPI ID <span className="font-normal text-[#64748B]">(Optional · for rent requests)</span>
               </label>
-              <select
-                id="profile-default-gst"
-                value={defaultGstRate}
-                onChange={(e) => setDefaultGstRate(normalizeGstRate(e.target.value))}
-                className="asset-input-field h-11 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13.5px] font-medium text-[#0F172A]"
-              >
-                {GST_DROPDOWN_OPTIONS.map((opt) => (
-                  <option key={opt.rate} value={opt.rate}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+              <input
+                id="profile-upi"
+                type="text"
+                value={upiId}
+                onChange={(e) => setUpiId(e.target.value)}
+                placeholder="e.g. yourname@okicici"
+                className="asset-input-field h-11 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3.5 text-[13.5px] text-[#0F172A]"
+              />
             </div>
-          </div>
 
-          <button
-            type="submit"
-            disabled={isSavingProfile}
-            className="h-11 w-full rounded-[8px] bg-[#1D4ED8] text-[13px] font-semibold text-white hover:bg-[#1E40AF] transition-colors disabled:opacity-50"
-          >
-            {isSavingProfile ? 'Saving...' : 'Save Profile & GST Details'}
-          </button>
-        </form>
-      </section>
-
-      {/* Activity Log */}
-      <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3">
-        <div className="flex items-center gap-2 border-b border-[#EDF2F7] pb-3">
-          <Activity className="h-4 w-4 text-[#1D4ED8]" />
-          <h2 className="text-[15px] font-semibold text-[#0F172A]">
-            Recent Activity Log
-          </h2>
-        </div>
-
-        {activityEvents.length === 0 ? (
-          <p className="text-[12px] text-[#64748B]">No activity recorded yet.</p>
-        ) : (
-          <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-            {activityEvents.slice(0, 10).map((evt) => (
-              <div
-                key={evt.id}
-                className="rounded-[10px] border border-[#EDF2F7] bg-[#F8F9FB] px-3 py-2"
+            <div>
+              <label
+                htmlFor="profile-pan"
+                className="mb-1 block text-[12.5px] font-semibold text-[#0F172A]"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-semibold text-[#0F172A]">{evt.action}</span>
-                  <span className="text-[10px] text-[#64748B] tabular-nums">
-                    {evt.createdAtIso.slice(0, 10)}
-                  </span>
-                </div>
-                <div className="mt-0.5 text-[12px] text-[#475569]">{evt.summary}</div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Rent & Lease Alerts */}
-      <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3.5">
-        <div className="flex items-center justify-between gap-2 border-b border-[#EDF2F7] pb-3">
-          <div className="flex items-center gap-2">
-            <Bell className="h-4 w-4 text-[#1D4ED8]" />
-            <h2 className="text-[15px] font-semibold text-[#0F172A]">
-              Rent &amp; Lease Alerts
-            </h2>
-          </div>
-          <span className="text-[11px] font-semibold text-[#475569] capitalize">
-            {isDenied ? 'Blocked' : notifPerm}
-          </span>
-        </div>
-
-        <p className="text-[12px] leading-5 text-[#475569]">
-          Schedule device alerts for monthly rent due days, overdue follow-ups, and 30d/7d lease expiries.
-        </p>
-
-        {isDenied ? (
-          <PermissionDeniedState
-            permissionName="Device Notifications"
-            description="Rent due-date and lease alerts are currently blocked by your OS settings."
-            steps={[
-              'Open your device Settings -> Apps -> Asset Track -> Notifications.',
-              'Allow notifications and return to Asset Track.',
-              'Tap Re-check Permission Status below.',
-            ]}
-            onRetryCheck={() => {
-              getNotificationPermissionStatus().then(setNotifPerm).catch(() => {});
-            }}
-          />
-        ) : notifPerm !== 'granted' ? (
-          <button
-            type="button"
-            onClick={handleRequestNotifications}
-            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[8px] border border-[#E2E8F0] bg-white px-4 text-[13px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] transition-colors"
-          >
-            <ShieldCheck className="h-4 w-4 text-[#1D4ED8]" />
-            <span>Allow Device Notifications</span>
-          </button>
-        ) : (
-          <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-[12px] font-semibold text-[#065F46]">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-              <span>Device notifications authorized</span>
+                PAN Number <span className="font-normal text-[#64748B]">(Optional · for HRA receipts)</span>
+              </label>
+              <input
+                id="profile-pan"
+                type="text"
+                value={pan}
+                maxLength={10}
+                onChange={(e) => setPan(e.target.value.toUpperCase())}
+                placeholder="e.g. ABCDE1234F"
+                className="asset-input-field h-11 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3.5 text-[13.5px] uppercase tracking-wide text-[#0F172A]"
+              />
             </div>
-            <button
-              type="button"
-              disabled={isSendingTestAlert}
-              onClick={async () => {
-                setIsSendingTestAlert(true);
-                try {
-                  const res = await sendTestOfflineNotification();
-                  onToast(res.message, res.ok ? 'success' : 'error');
-                } finally {
-                  setIsSendingTestAlert(false);
-                }
-              }}
-              className="rounded-[6px] border border-[#6EE7B7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#065F46] hover:bg-[#D1FAE5]"
-            >
-              {isSendingTestAlert ? 'Sending...' : 'Test Alert'}
-            </button>
-          </div>
-        )}
 
-        {/* Alert Rule Toggles */}
-        <div className="divide-y divide-[#EDF2F7] rounded-[12px] border border-[#E2E8F0] bg-[#F8F9FB]">
-          {(
-            [
-              {
-                key: 'enabled',
-                label: 'Enable Device Alerts',
-                desc: 'Master toggle for scheduled reminders',
-              },
-              {
-                key: 'rentDueAlerts',
-                label: 'Rent Due Day Alerts',
-                desc: 'Morning alert (9 AM) on unit due date',
-              },
-              {
-                key: 'overdueAlerts',
-                label: 'Overdue Rent Alerts',
-                desc: 'Follow-up when rent remains unpaid past due date',
-              },
-              {
-                key: 'leaseExpiryAlerts',
-                label: 'Lease Expiry Alerts',
-                desc: '30 days and 7 days before lease ends',
-              },
-            ] as const
-          ).map((item) => {
-            const checked = notificationPreferences[item.key];
-            const disabled = item.key !== 'enabled' && !notificationPreferences.enabled;
-            return (
+            {/* Collapsible Optional GST Billing Details */}
+            <div className="rounded-[10px] border border-[#EDF2F7] bg-[#F8FAFC]">
               <button
-                key={item.key}
+                type="button"
+                onClick={() => setShowGstSection((prev) => !prev)}
+                className="flex w-full items-center justify-between px-3 py-2.5 text-left text-[12.5px] font-semibold text-[#334155] hover:text-[#0F172A]"
+              >
+                <span>GST Details (Optional)</span>
+                {showGstSection ? (
+                  <ChevronUp className="h-4 w-4 text-[#64748B]" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-[#64748B]" />
+                )}
+              </button>
+
+              {showGstSection && (
+                <div className="space-y-3 border-t border-[#E2E8F0] px-3 py-3">
+                  <div>
+                    <label
+                      htmlFor="profile-gstin"
+                      className="mb-1 block text-[12px] font-semibold text-[#0F172A]"
+                    >
+                      GSTIN
+                    </label>
+                    <input
+                      id="profile-gstin"
+                      type="text"
+                      value={gstin}
+                      maxLength={15}
+                      onChange={(e) => setGstin(formatGstinInput(e.target.value))}
+                      placeholder="e.g. 29ABCDE1234F1Z5"
+                      className="asset-input-field h-10 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13px] uppercase tracking-wide text-[#0F172A]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="profile-gst-legal"
+                      className="mb-1 block text-[12px] font-semibold text-[#0F172A]"
+                    >
+                      Registered Business Name
+                    </label>
+                    <input
+                      id="profile-gst-legal"
+                      type="text"
+                      value={gstLegalName}
+                      onChange={(e) => setGstLegalName(e.target.value)}
+                      placeholder="e.g. Sharma Commercial Estates"
+                      className="asset-input-field h-10 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13px] text-[#0F172A]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="profile-gst-rate"
+                      className="mb-1 block text-[12px] font-semibold text-[#0F172A]"
+                    >
+                      Default GST Rate
+                    </label>
+                    <select
+                      id="profile-gst-rate"
+                      value={defaultGstRate}
+                      onChange={(e) => setDefaultGstRate(normalizeGstRate(Number(e.target.value)))}
+                      className="asset-input-field h-10 w-full rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13px] text-[#0F172A]"
+                    >
+                      {GST_RATE_OPTIONS.map((rate) => (
+                        <option key={rate} value={rate}>
+                          {rate === 0 ? 'No GST (0%)' : `${rate}% GST`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {profileError && (
+              <p className="text-[12px] font-medium text-[#DC2626]">{profileError}</p>
+            )}
+
+            <button
+              type="submit"
+              disabled={isSavingProfile}
+              className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[8px] bg-[#1D4ED8] px-4 text-[13px] font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-60 transition-colors"
+            >
+              {savedFlag ? (
+                <>
+                  <Check className="h-4 w-4" />
+                  <span>Profile Saved</span>
+                </>
+              ) : (
+                <span>{isSavingProfile ? 'Saving...' : 'Save Profile'}</span>
+              )}
+            </button>
+          </form>
+        </section>
+
+        {/* Right Column on Desktop: Reminders + Reports & Backup */}
+        <div className="space-y-4">
+          {/* 3. Rent & Lease Reminders */}
+          <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {notificationPreferences.enabled ? (
+                  <Bell className="h-4 w-4 text-[#1D4ED8]" />
+                ) : (
+                  <BellOff className="h-4 w-4 text-[#64748B]" />
+                )}
+                <div>
+                  <h2 className="text-[15px] font-semibold text-[#0F172A]">
+                    Reminders
+                  </h2>
+                  <p className="text-[12px] text-[#64748B]">
+                    Rent due, overdue, and lease renewal alerts
+                  </p>
+                </div>
+              </div>
+
+              <button
                 type="button"
                 role="switch"
-                aria-checked={checked}
-                disabled={disabled}
-                onClick={() => handleToggleAlertPref(item.key)}
-                className="flex min-h-[48px] w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left disabled:opacity-50"
+                aria-checked={notificationPreferences.enabled}
+                aria-label="Toggle reminders"
+                onClick={() =>
+                  handleToggleNotifPref({ enabled: !notificationPreferences.enabled })
+                }
+                className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                  notificationPreferences.enabled ? 'bg-[#1D4ED8]' : 'bg-[#CBD5E1]'
+                }`}
               >
-                <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-[#0F172A]">{item.label}</div>
-                  <div className="text-[11px] text-[#64748B]">{item.desc}</div>
-                </div>
                 <span
-                  aria-hidden="true"
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                    checked ? 'bg-[#1D4ED8]' : 'bg-[#CBD5E1]'
+                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
+                    notificationPreferences.enabled ? 'translate-x-6' : 'translate-x-1'
                   }`}
-                >
-                  <span
-                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
-                      checked ? 'translate-x-[22px]' : 'translate-x-[2px]'
-                    }`}
-                  />
-                </span>
+                />
               </button>
-            );
-          })}
-        </div>
-
-        {/* Upcoming Scheduled Alerts Preview */}
-        {notificationPreferences.enabled && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-[12px]">
-              <span className="font-semibold text-[#0F172A]">Upcoming Alert Schedule</span>
-              <span className="font-semibold text-[#475569] tabular-nums">
-                {scheduledAlerts.length} queued
-              </span>
             </div>
-            {scheduledAlerts.length === 0 ? (
-              <p className="text-[11px] text-[#64748B]">
-                No upcoming due, overdue, or expiring lease alerts queued yet.
-              </p>
-            ) : (
-              <div className="space-y-1.5">
-                {scheduledAlerts.slice(0, 4).map((alert) => (
-                  <div
-                    key={alert.id}
-                    className="flex items-start justify-between gap-2 rounded-[10px] border border-[#EDF2F7] bg-[#F8F9FB] px-3 py-2"
+
+            {notificationPreferences.enabled && (
+              <div className="space-y-2 border-t border-[#EDF2F7] pt-3">
+                {(
+                  [
+                    { key: 'rentDueAlerts', label: 'Upcoming rent due alerts' },
+                    { key: 'overdueAlerts', label: 'Overdue rent alerts' },
+                    { key: 'leaseExpiryAlerts', label: 'Lease renewal reminders' },
+                  ] as const
+                ).map((item) => (
+                  <label
+                    key={item.key}
+                    className="flex cursor-pointer items-center justify-between py-1 text-[13px] text-[#334155]"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#0F172A]">
-                        <CalendarClock className="h-3.5 w-3.5 shrink-0 text-[#1D4ED8]" />
-                        <span className="truncate">{alert.title}</span>
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-[#475569] line-clamp-1">
-                        {alert.body}
-                      </p>
-                    </div>
-                    <span className="text-[10px] font-semibold text-[#475569] tabular-nums whitespace-nowrap shrink-0">
-                      {formatIndianDate(alert.scheduledDateIso)}
-                    </span>
-                  </div>
+                    <span>{item.label}</span>
+                    <input
+                      type="checkbox"
+                      checked={notificationPreferences[item.key]}
+                      onChange={(e) =>
+                        handleToggleNotifPref({ [item.key]: e.target.checked })
+                      }
+                      className="h-4 w-4 rounded border-[#CBD5E1] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+                    />
+                  </label>
                 ))}
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <label htmlFor="reminder-hour" className="text-[12.5px] font-medium text-[#475569]">
+                    Preferred reminder time
+                  </label>
+                  <select
+                    id="reminder-hour"
+                    value={notificationPreferences.reminderHour}
+                    onChange={(e) =>
+                      handleToggleNotifPref({ reminderHour: Number(e.target.value) })
+                    }
+                    className="h-9 rounded-[8px] border border-[#E2E8F0] bg-white px-2.5 text-[12.5px] font-semibold text-[#0F172A]"
+                  >
+                    {[8, 9, 10, 11, 12, 16, 18, 20].map((hr) => (
+                      <option key={hr} value={hr}>
+                        {hr === 12
+                          ? '12:00 PM'
+                          : hr > 12
+                            ? `${hr - 12}:00 PM`
+                            : `${hr}:00 AM`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {permState === 'prompt' && (
+                  <button
+                    type="button"
+                    onClick={handleRequestBrowserAlerts}
+                    className="mt-1 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] px-3 text-[12px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
+                  >
+                    <Bell className="h-3.5 w-3.5" />
+                    <span>Allow Device Notifications</span>
+                  </button>
+                )}
               </div>
             )}
-          </div>
-        )}
-      </section>
+          </section>
 
-      {/* Application Tour Guide */}
-      {onOpenTour && (
-        <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3">
-          <div className="flex items-center justify-between gap-2 border-b border-[#EDF2F7] pb-3">
-            <div className="flex items-center gap-2">
-              <Compass className="h-4 w-4 text-[#1D4ED8]" />
+          {/* 4. Reports & Data Backup */}
+          <section className="rounded-[16px] border border-[#E2E8F0] bg-white elevation-tier-1 overflow-hidden">
+            <div className="border-b border-[#EDF2F7] px-4 py-3">
               <h2 className="text-[15px] font-semibold text-[#0F172A]">
-                Application Tour Guide
+                Reports &amp; Backup
               </h2>
             </div>
-          </div>
-          <p className="text-[12px] leading-5 text-[#475569]">
-            Take a quick guided walkthrough of Properties, Tenants, Rent Payments, HRA Receipts, and Monthly Books.
-          </p>
+
+            <div className="divide-y divide-[#EDF2F7]">
+              <button
+                type="button"
+                onClick={onOpenMonthlyReport}
+                className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-[#F8F9FB] transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-[#EFF6FF] text-[#1D4ED8]">
+                    <FileBarChart2 className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold text-[#0F172A]">
+                      Monthly Financial Report
+                    </div>
+                    <div className="text-[11.5px] text-[#64748B]">
+                      Download PDF or CSV summary of rent &amp; expenses
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onExportBackup}
+                className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-[#F8F9FB] transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-[#ECFDF5] text-[#059669]">
+                    <Download className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold text-[#0F172A]">
+                      Export Backup
+                    </div>
+                    <div className="text-[11.5px] text-[#64748B]">
+                      Last backup: {formatShortDate(lastBackupAtIso)}
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-[#F8F9FB] transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-[#F1F5F9] text-[#475569]">
+                    <Upload className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold text-[#0F172A]">
+                      Restore Backup
+                    </div>
+                    <div className="text-[11.5px] text-[#64748B]">
+                      Import a previously saved backup file
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".atbak,.json,application/json"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  try {
+                    const text = await file.text();
+                    await onImportBackup(text);
+                  } catch {
+                    onToast('Could not read the selected backup file', 'error');
+                  }
+                }}
+                className="hidden"
+              />
+            </div>
+          </section>
+        </div>
+      </div>
+
+      {/* 5. Legal & Reset */}
+      <section className="rounded-[16px] border border-[#E2E8F0] bg-white elevation-tier-1 overflow-hidden">
+        <div className="divide-y divide-[#EDF2F7]">
           <button
             type="button"
-            onClick={onOpenTour}
-            className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[8px] border border-[#BFDBFE] bg-[#EFF6FF] px-4 text-[13px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
+            onClick={() => onOpenLegalDoc('privacy')}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-[#F8F9FB] transition-colors"
           >
-            <Compass className="h-4 w-4" />
-            <span>Replay App Tour</span>
-          </button>
-        </section>
-      )}
-
-      {/* Privacy Policy & Terms */}
-      {onOpenLegalDoc && (
-        <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3">
-          <div className="flex items-center justify-between gap-2 border-b border-[#EDF2F7] pb-3">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="h-4 w-4 text-[#1D4ED8]" />
-              <h2 className="text-[15px] font-semibold text-[#0F172A]">
-                Privacy &amp; Terms
-              </h2>
-            </div>
-          </div>
-
-          <p className="text-[12px] leading-5 text-[#475569]">
-            Review Asset Track’s Privacy Policy, DPDP tenant data guidance, and bookkeeping disclaimers.
-          </p>
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => onOpenLegalDoc('privacy')}
-              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12.5px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] whitespace-nowrap"
-            >
-              <ShieldCheck className="h-3.5 w-3.5 text-[#1D4ED8]" />
+            <span className="inline-flex items-center gap-2.5 text-[13px] font-medium text-[#334155]">
+              <Shield className="h-4 w-4 text-[#64748B]" />
               <span>Privacy Policy</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenLegalDoc('terms')}
-              className="inline-flex h-11 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[12.5px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] whitespace-nowrap"
-            >
-              <FileText className="h-3.5 w-3.5 text-[#1D4ED8]" />
-              <span>Terms &amp; Disclaimers</span>
-            </button>
-          </div>
-        </section>
-      )}
+            </span>
+            <ChevronRight className="h-4 w-4 text-[#94A3B8]" />
+          </button>
 
-      {/* Reset Cloud Application Data */}
-      <section className="rounded-[16px] border border-[#FECACA] bg-white p-4 elevation-tier-1 space-y-3">
-        <div className="flex items-center gap-2 border-b border-[#FEE2E2] pb-3">
-          <RotateCcw className="h-4 w-4 text-[#DC2626]" />
-          <h2 className="text-[15px] font-semibold text-[#0F172A]">Reset Cloud Data</h2>
+          <button
+            type="button"
+            onClick={() => onOpenLegalDoc('terms')}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-[#F8F9FB] transition-colors"
+          >
+            <span className="inline-flex items-center gap-2.5 text-[13px] font-medium text-[#334155]">
+              <FileText className="h-4 w-4 text-[#64748B]" />
+              <span>Terms of Use</span>
+            </span>
+            <ChevronRight className="h-4 w-4 text-[#94A3B8]" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onRequestResetAppData}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-[#FEF2F2] transition-colors"
+          >
+            <span className="inline-flex items-center gap-2.5 text-[13px] font-semibold text-[#DC2626]">
+              <RotateCcw className="h-4 w-4" />
+              <span>Reset All Portfolio Data</span>
+            </span>
+            <ChevronRight className="h-4 w-4 text-[#F87171]" />
+          </button>
         </div>
-        <p className="text-[12px] leading-5 text-[#475569]">
-          Clear all properties, rental units, tenants, leases, rent dues, payments, expenses, reminders, and activity history stored in your Cloud workspace to start fresh.
-        </p>
-        <button
-          type="button"
-          onClick={onRequestResetAppData}
-          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[8px] border border-[#FCA5A5] bg-[#FEF2F2] px-4 text-[13px] font-semibold text-[#DC2626] hover:bg-[#FEE2E2] transition-colors"
-        >
-          <RotateCcw className="h-4 w-4" />
-          <span>Reset Cloud Portfolio Data</span>
-        </button>
       </section>
     </div>
   );
