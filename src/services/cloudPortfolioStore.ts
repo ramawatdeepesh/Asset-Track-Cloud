@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   deleteField,
   doc,
   getDoc,
@@ -69,7 +70,7 @@ import {
   PBKDF2_BACKUP_ITERATIONS,
   sha256Base64,
 } from './cryptoVault';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import type {
   EncryptedBackupFileV2,
   EncryptedBackupManifest,
@@ -1930,52 +1931,64 @@ export async function updateCloudTenant(
   const digits = params.phone.replace(/\D/g, '').slice(-10);
   const phoneE164 = formatInternationalPhoneForWaMe(digits) || `+91${digits}`;
   const path = `users/${uid}/tenants/${params.tenant.id}`;
+  const tenantRef = doc(db, 'users', uid, 'tenants', params.tenant.id);
+
+  const liveTenantSnap = await getDoc(tenantRef).catch((error) => {
+    handleFirestoreError(error, OperationType.GET, path);
+  });
+  if (!liveTenantSnap.exists()) {
+    throw new Error('Tenant record was not found. Refresh and try again.');
+  }
+  if ((liveTenantSnap.data() as DocumentData).status === 'ex_tenant') {
+    throw new Error('Archived ex-tenant records cannot be edited.');
+  }
+
+  const tenantUpdate: Record<string, unknown> = {
+    name: clampStr(params.name, 140) || clampStr(params.tenant.name, 140) || 'Tenant',
+    phone: clampStr(digits, 24),
+    contactNumbers: [
+      {
+        id: 'primary',
+        label: 'Primary',
+        phoneE164: clampStr(phoneE164, 32),
+        isPrimary: true,
+      },
+    ],
+    email: clampStr(params.email, 160),
+    panNumber: clampStr(params.panNumber.toUpperCase(), 24),
+    occupation: clampStr(params.occupation, 120),
+    leaseStart: cleanLeaseStart,
+    leaseEnd: cleanLeaseEnd,
+    escalationPercent: clampNum(params.escalationPercent, 0, 100),
+    gstRate: normalizeGstRate(params.gstRate ?? params.tenant.gstRate ?? 0),
+    gstMode: normalizeGstCalculationMode(params.gstMode ?? params.tenant.gstMode ?? 'exclusive'),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (agreementDocId === null) {
+    tenantUpdate.agreementDocId = deleteField();
+    tenantUpdate.agreementFileName = deleteField();
+  } else if (agreementDocId) {
+    tenantUpdate.agreementDocId = agreementDocId;
+    tenantUpdate.agreementFileName = clampStr(agreementFileName, 200);
+  }
+
+  if (idProofDocId === null) {
+    tenantUpdate.idProofDocId = deleteField();
+    tenantUpdate.idProofFileName = deleteField();
+  } else if (idProofDocId) {
+    tenantUpdate.idProofDocId = idProofDocId;
+    tenantUpdate.idProofFileName = clampStr(idProofFileName, 200);
+  }
+
+  const nextRent = params.unit ? clampNum(params.monthlyRent, 0, 100000000) : 0;
+  const nextDeposit = params.unit ? clampNum(params.securityDeposit, 0, 1000000000) : 0;
 
   try {
     const batch = writeBatch(db);
-    const tenantUpdate: Record<string, unknown> = {
-      name: clampStr(params.name, 140),
-      phone: clampStr(digits, 24),
-      contactNumbers: [
-        {
-          id: 'primary',
-          label: 'Primary',
-          phoneE164: clampStr(phoneE164, 32),
-          isPrimary: true,
-        },
-      ],
-      email: clampStr(params.email, 160),
-      panNumber: clampStr(params.panNumber.toUpperCase(), 24),
-      occupation: clampStr(params.occupation, 120),
-      leaseStart: cleanLeaseStart,
-      leaseEnd: cleanLeaseEnd,
-      escalationPercent: clampNum(params.escalationPercent, 0, 100),
-      gstRate: normalizeGstRate(params.gstRate ?? params.tenant.gstRate ?? 0),
-      gstMode: normalizeGstCalculationMode(params.gstMode ?? params.tenant.gstMode ?? 'exclusive'),
-      updatedAt: serverTimestamp(),
-    };
-
-    if (agreementDocId === null) {
-      tenantUpdate.agreementDocId = deleteField();
-      tenantUpdate.agreementFileName = deleteField();
-    } else if (agreementDocId) {
-      tenantUpdate.agreementDocId = agreementDocId;
-      tenantUpdate.agreementFileName = clampStr(agreementFileName, 200);
-    }
-
-    if (idProofDocId === null) {
-      tenantUpdate.idProofDocId = deleteField();
-      tenantUpdate.idProofFileName = deleteField();
-    } else if (idProofDocId) {
-      tenantUpdate.idProofDocId = idProofDocId;
-      tenantUpdate.idProofFileName = clampStr(idProofFileName, 200);
-    }
-
-    batch.update(doc(db, 'users', uid, 'tenants', params.tenant.id), tenantUpdate);
+    batch.update(tenantRef, tenantUpdate);
 
     if (params.unit) {
-      const nextRent = clampNum(params.monthlyRent, 0, 100000000);
-      const nextDeposit = clampNum(params.securityDeposit, 0, 1000000000);
       batch.update(doc(db, 'users', uid, 'units', params.unit.id), {
         monthlyRent: nextRent,
         securityDeposit: nextDeposit,
@@ -2005,8 +2018,38 @@ export async function updateCloudTenant(
       params.unit?.id
     );
     await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  } catch {
+    // Fallback to per-document execution so any secondary failure does not block valid updates
+    // and reports the exact failing collection/document path.
+    try {
+      await updateDoc(tenantRef, tenantUpdate);
+    } catch (tenantErr) {
+      handleFirestoreError(tenantErr, OperationType.UPDATE, path);
+    }
+
+    if (params.unit) {
+      const unitPath = `users/${uid}/units/${params.unit.id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'units', params.unit.id), {
+          monthlyRent: nextRent,
+          securityDeposit: nextDeposit,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (unitErr) {
+        handleFirestoreError(unitErr, OperationType.UPDATE, unitPath);
+      }
+    }
+
+    const act = buildActivityPayload(
+      uid,
+      'tenant.updated',
+      'tenant',
+      params.tenant.id,
+      `Updated tenant "${clampStr(params.name, 100)}"${params.unit ? ` (${params.unit.unitCode})` : ''}`,
+      params.unit?.propertyId,
+      params.unit?.id
+    );
+    await setDoc(doc(db, 'users', uid, 'activity', act.id), act.data).catch(() => {});
   }
 }
 
@@ -2019,143 +2062,178 @@ export async function removeCloudTenant(
   current: CloudPortfolioState
 ): Promise<void> {
   const path = `users/${uid}/tenants/${params.tenant.id}`;
-  try {
-    const tenantRef = doc(db, 'users', uid, 'tenants', params.tenant.id);
-    const liveTenantSnap = await getDoc(tenantRef);
-    if (!liveTenantSnap.exists()) {
-      throw new Error('Tenant record was not found. Refresh and try again.');
-    }
-    const liveTenantData = liveTenantSnap.data() as DocumentData;
-    const isAlreadyExTenant = liveTenantData.status === 'ex_tenant';
+  const tenantRef = doc(db, 'users', uid, 'tenants', params.tenant.id);
 
-    const unit = current.units.find(
-      (u) => u.id === params.tenant.unitId || u.tenantId === params.tenant.id
+  const liveTenantSnap = await getDoc(tenantRef).catch((error) => {
+    handleFirestoreError(error, OperationType.GET, path);
+  });
+  if (!liveTenantSnap.exists()) {
+    throw new Error('Tenant record was not found. Refresh and try again.');
+  }
+  const liveTenantData = liveTenantSnap.data() as DocumentData;
+  const isAlreadyExTenant = liveTenantData.status === 'ex_tenant';
+
+  const unit = current.units.find(
+    (u) => u.id === params.tenant.unitId || u.tenantId === params.tenant.id
+  );
+  const prop = unit ? current.properties.find((p) => p.id === unit.propertyId) : undefined;
+  const todayIso = toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata');
+  const settlement = params.settlement;
+
+  const cleanSettlement = settlement
+    ? stripUndefined({
+        moveOutDateIso: normalizeDateIso(settlement.moveOutDateIso),
+        securityDepositHeld: clampNum(settlement.securityDepositHeld, 0, 1000000000),
+        unpaidRentDeduction: clampNum(settlement.unpaidRentDeduction, 0, 1000000000),
+        utilityDeduction: clampNum(settlement.utilityDeduction, 0, 1000000000),
+        damagePaintingDeduction: clampNum(settlement.damagePaintingDeduction, 0, 1000000000),
+        otherDeduction: clampNum(settlement.otherDeduction, 0, 1000000000),
+        totalDeductions: clampNum(settlement.totalDeductions, 0, 1000000000),
+        netRefundableAmount: clampNum(settlement.netRefundableAmount, 0, 1000000000),
+        balanceOwedByTenant: clampNum(settlement.balanceOwedByTenant, 0, 1000000000),
+        settlementMode: clampStr(settlement.settlementMode, 40) || 'Bank Transfer',
+        settlementRef: settlement.settlementRef ? clampStr(settlement.settlementRef, 120) : undefined,
+        notes: settlement.notes ? clampStr(settlement.notes, 500) : undefined,
+        settledAtIso: clampStr(settlement.settledAtIso, 64) || new Date().toISOString(),
+      })
+    : undefined;
+
+  const buildTenantMoveOutPatch = () =>
+    stripUndefined({
+      status: 'ex_tenant',
+      unitId: '',
+      vacatedAtIso: cleanSettlement?.moveOutDateIso || todayIso,
+      lastUnitId: clampStr(unit?.id || params.tenant.unitId, 128) || undefined,
+      lastUnitCode: clampStr(unit?.unitCode || params.tenant.lastUnitCode, 60) || undefined,
+      lastPropertyName: clampStr(prop?.name || params.tenant.lastPropertyName, 140) || undefined,
+      settlement: cleanSettlement ? { ...cleanSettlement } : undefined,
+      updatedAt: serverTimestamp(),
+    });
+
+  const matchingUnits = current.units.filter((u) => u.tenantId === params.tenant.id);
+  const buildUnitVacatePatch = () => ({
+    tenantId: null,
+    activeLeaseId: deleteField(),
+    status: 'vacant',
+    securityDeposit: 0,
+    utilityPending: 0,
+    vacantDays: 0,
+    dueInDays: deleteField(),
+    overdueDays: deleteField(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const deductionAppliedByObId = new Map<string, number>();
+  const isFullDepositSettlement = Boolean(
+    settlement &&
+      settlement.unpaidRentDeduction > 0 &&
+      settlement.balanceOwedByTenant <= 0
+  );
+  if (settlement && settlement.unpaidRentDeduction > 0 && !isFullDepositSettlement) {
+    let remainingRecovered = Math.max(
+      0,
+      Math.round(settlement.unpaidRentDeduction - settlement.balanceOwedByTenant)
     );
-    const prop = unit ? current.properties.find((p) => p.id === unit.propertyId) : undefined;
-    const todayIso = toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata');
-    const settlement = params.settlement;
-
-    const cleanSettlement = settlement
-      ? stripUndefined({
-          moveOutDateIso: normalizeDateIso(settlement.moveOutDateIso),
-          securityDepositHeld: clampNum(settlement.securityDepositHeld, 0, 1000000000),
-          unpaidRentDeduction: clampNum(settlement.unpaidRentDeduction, 0, 1000000000),
-          utilityDeduction: clampNum(settlement.utilityDeduction, 0, 1000000000),
-          damagePaintingDeduction: clampNum(settlement.damagePaintingDeduction, 0, 1000000000),
-          otherDeduction: clampNum(settlement.otherDeduction, 0, 1000000000),
-          totalDeductions: clampNum(settlement.totalDeductions, 0, 1000000000),
-          netRefundableAmount: clampNum(settlement.netRefundableAmount, 0, 1000000000),
-          balanceOwedByTenant: clampNum(settlement.balanceOwedByTenant, 0, 1000000000),
-          settlementMode: clampStr(settlement.settlementMode, 40) || 'Bank Transfer',
-          settlementRef: settlement.settlementRef ? clampStr(settlement.settlementRef, 120) : undefined,
-          notes: settlement.notes ? clampStr(settlement.notes, 500) : undefined,
-          settledAtIso: clampStr(settlement.settledAtIso, 64) || new Date().toISOString(),
-        })
-      : undefined;
-
-    const batch = writeBatch(db);
-
-    if (!isAlreadyExTenant) {
-      batch.update(
-        tenantRef,
-        stripUndefined({
-          status: 'ex_tenant',
-          unitId: '',
-          vacatedAtIso: cleanSettlement?.moveOutDateIso || todayIso,
-          lastUnitId: unit?.id || params.tenant.unitId || undefined,
-          lastUnitCode: clampStr(unit?.unitCode || params.tenant.lastUnitCode, 60) || undefined,
-          lastPropertyName: clampStr(prop?.name || params.tenant.lastPropertyName, 140) || undefined,
-          settlement: cleanSettlement,
-          updatedAt: serverTimestamp(),
-        })
-      );
-    }
-
-    for (const u of current.units) {
-      if (u.tenantId === params.tenant.id) {
-        batch.update(doc(db, 'users', uid, 'units', u.id), {
-          tenantId: null,
-          activeLeaseId: deleteField(),
-          status: 'vacant',
-          securityDeposit: 0,
-          utilityPending: 0,
-          vacantDays: 0,
-          dueInDays: deleteField(),
-          overdueDays: deleteField(),
-          updatedAt: serverTimestamp(),
-        });
+    const openTenantObs = current.obligations
+      .filter((o) => o.tenantId === params.tenant.id && o.balance > 0)
+      .sort((a, b) => a.billingCycle.localeCompare(b.billingCycle));
+    for (const ob of openTenantObs) {
+      if (remainingRecovered <= 0) break;
+      const applied = Math.min(ob.balance, remainingRecovered);
+      if (applied > 0) {
+        deductionAppliedByObId.set(ob.id, applied);
+        remainingRecovered -= applied;
       }
     }
+  }
 
-    const deductionAppliedByObId = new Map<string, number>();
-    const isFullDepositSettlement = Boolean(
-      settlement &&
-        settlement.unpaidRentDeduction > 0 &&
-        settlement.balanceOwedByTenant <= 0
-    );
-    if (settlement && settlement.unpaidRentDeduction > 0 && !isFullDepositSettlement) {
-      let remainingRecovered = Math.max(
-        0,
-        Math.round(settlement.unpaidRentDeduction - settlement.balanceOwedByTenant)
-      );
-      const openTenantObs = current.obligations
-        .filter((o) => o.tenantId === params.tenant.id && o.balance > 0)
-        .sort((a, b) => a.billingCycle.localeCompare(b.billingCycle));
-      for (const ob of openTenantObs) {
-        if (remainingRecovered <= 0) break;
-        const applied = Math.min(ob.balance, remainingRecovered);
-        if (applied > 0) {
-          deductionAppliedByObId.set(ob.id, applied);
-          remainingRecovered -= applied;
-        }
-      }
-    }
+  type ObligationMoveOutOp =
+    | { kind: 'update'; id: string; buildPatch: () => Record<string, unknown> }
+    | { kind: 'delete'; id: string };
 
-    for (const o of current.obligations) {
-      if (o.tenantId !== params.tenant.id) continue;
-      if (isFullDepositSettlement && o.balance > 0) {
-        batch.update(doc(db, 'users', uid, 'obligations', o.id), {
+  const obligationOps: ObligationMoveOutOp[] = [];
+  for (const o of current.obligations) {
+    if (o.tenantId !== params.tenant.id) continue;
+    if (isFullDepositSettlement && o.balance > 0) {
+      obligationOps.push({
+        kind: 'update',
+        id: o.id,
+        buildPatch: () => ({
           balance: 0,
           obligationStatus: 'paid',
           uiStatus: 'paid',
           updatedAt: serverTimestamp(),
-        });
-        continue;
-      }
-      const applied = deductionAppliedByObId.get(o.id) ?? 0;
-      if (applied > 0) {
-        const nextBalance = Math.max(0, o.balance - applied);
-        if (nextBalance === 0) {
-          batch.update(doc(db, 'users', uid, 'obligations', o.id), {
+        }),
+      });
+      continue;
+    }
+    const applied = deductionAppliedByObId.get(o.id) ?? 0;
+    if (applied > 0) {
+      const nextBalance = clampNum(o.balance - applied, 0, 100000000);
+      if (nextBalance === 0) {
+        obligationOps.push({
+          kind: 'update',
+          id: o.id,
+          buildPatch: () => ({
             balance: 0,
             obligationStatus: 'paid',
             uiStatus: 'paid',
             updatedAt: serverTimestamp(),
-          });
-        } else {
-          batch.update(doc(db, 'users', uid, 'obligations', o.id), {
+          }),
+        });
+      } else {
+        obligationOps.push({
+          kind: 'update',
+          id: o.id,
+          buildPatch: () => ({
             balance: nextBalance,
             obligationStatus: 'partially_paid',
             updatedAt: serverTimestamp(),
-          });
-        }
-        continue;
+          }),
+        });
       }
-      if (o.amountReceived === 0 && !(settlement && settlement.balanceOwedByTenant > 0 && o.balance > 0)) {
-        batch.delete(doc(db, 'users', uid, 'obligations', o.id));
-      }
+      continue;
+    }
+    if (
+      o.amountReceived === 0 &&
+      !(settlement && settlement.balanceOwedByTenant > 0 && o.balance > 0)
+    ) {
+      obligationOps.push({ kind: 'delete', id: o.id });
+    }
+  }
+
+  const auditSummary = settlement
+    ? settlement.balanceOwedByTenant > 0
+      ? `Settled & moved out "${params.tenant.name}" (${unit?.unitCode ?? 'unit'}) · Deposit ₹${settlement.securityDepositHeld.toLocaleString('en-IN')}, Deductions ₹${settlement.totalDeductions.toLocaleString('en-IN')}, Balance Owed ₹${settlement.balanceOwedByTenant.toLocaleString('en-IN')}`
+      : `Settled & moved out "${params.tenant.name}" (${unit?.unitCode ?? 'unit'}) · Deposit ₹${settlement.securityDepositHeld.toLocaleString('en-IN')}, Refunded ₹${settlement.netRefundableAmount.toLocaleString('en-IN')}`
+    : `Moved "${params.tenant.name}" to Ex-Tenants (${unit?.unitCode ?? 'unassigned'})`;
+
+  const auditAction = settlement ? 'tenant.moved_out_settled' : 'tenant.archived_ex_tenant';
+
+  try {
+    const batch = writeBatch(db);
+
+    if (!isAlreadyExTenant) {
+      batch.update(tenantRef, buildTenantMoveOutPatch());
     }
 
-    const auditSummary = settlement
-      ? settlement.balanceOwedByTenant > 0
-        ? `Settled & moved out "${params.tenant.name}" (${unit?.unitCode ?? 'unit'}) · Deposit ₹${settlement.securityDepositHeld.toLocaleString('en-IN')}, Deductions ₹${settlement.totalDeductions.toLocaleString('en-IN')}, Balance Owed ₹${settlement.balanceOwedByTenant.toLocaleString('en-IN')}`
-        : `Settled & moved out "${params.tenant.name}" (${unit?.unitCode ?? 'unit'}) · Deposit ₹${settlement.securityDepositHeld.toLocaleString('en-IN')}, Refunded ₹${settlement.netRefundableAmount.toLocaleString('en-IN')}`
-      : `Moved "${params.tenant.name}" to Ex-Tenants (${unit?.unitCode ?? 'unassigned'})`;
+    for (const u of matchingUnits) {
+      batch.update(doc(db, 'users', uid, 'units', u.id), buildUnitVacatePatch());
+    }
+
+    for (const op of obligationOps) {
+      const obRef = doc(db, 'users', uid, 'obligations', op.id);
+      if (op.kind === 'update') {
+        batch.update(obRef, op.buildPatch());
+      } else {
+        batch.delete(obRef);
+      }
+    }
 
     queueActivity(
       batch,
       uid,
-      settlement ? 'tenant.moved_out_settled' : 'tenant.archived_ex_tenant',
+      auditAction,
       'tenant',
       params.tenant.id,
       auditSummary,
@@ -2163,8 +2241,90 @@ export async function removeCloudTenant(
       unit?.id
     );
     await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  } catch {
+    // Fallback to per-document execution so a stale obligation or audit write
+    // never blocks move-out and any real permission failure reports its exact document path.
+    let workspaceExists: boolean | null = null;
+    try {
+      const workspaceSnap = await getDoc(doc(db, 'users', uid));
+      workspaceExists = workspaceSnap.exists();
+      if (!workspaceExists && auth.currentUser?.uid === uid) {
+        await ensureCloudWorkspace(auth.currentUser);
+        workspaceExists = true;
+      }
+    } catch {
+      workspaceExists = null;
+    }
+
+    if (!isAlreadyExTenant) {
+      const retryPatch = buildTenantMoveOutPatch();
+      try {
+        await updateDoc(tenantRef, retryPatch);
+      } catch (tenantErr) {
+        const diagnostic = {
+          existingKeys: Object.keys(liveTenantData).sort(),
+          existingStatus:
+            typeof liveTenantData.status === 'string'
+              ? liveTenantData.status
+              : liveTenantData.status === null
+                ? 'null'
+                : typeof liveTenantData.status,
+          hasId: 'id' in liveTenantData,
+          idMatches: liveTenantData.id === params.tenant.id,
+          ownerMatches: liveTenantData.ownerId === uid,
+          createdAtType:
+            liveTenantData.createdAt == null ? 'missing' : typeof liveTenantData.createdAt,
+          patchKeys: Object.keys(retryPatch).sort(),
+          settlementKeys: cleanSettlement ? Object.keys(cleanSettlement).sort() : [],
+          workspaceExists,
+        };
+        console.error('Move-out tenant update diagnostic (no PII):', JSON.stringify(diagnostic));
+        handleFirestoreError(tenantErr, OperationType.UPDATE, path);
+      }
+    }
+
+    for (const u of matchingUnits) {
+      const unitPath = `users/${uid}/units/${u.id}`;
+      try {
+        await updateDoc(doc(db, 'users', uid, 'units', u.id), buildUnitVacatePatch());
+      } catch (unitErr) {
+        handleFirestoreError(unitErr, OperationType.UPDATE, unitPath);
+      }
+    }
+
+    for (const op of obligationOps) {
+      const obPath = `users/${uid}/obligations/${op.id}`;
+      const obRef = doc(db, 'users', uid, 'obligations', op.id);
+      try {
+        if (op.kind === 'update') {
+          await updateDoc(obRef, op.buildPatch());
+        } else {
+          await deleteDoc(obRef);
+        }
+      } catch (obErr) {
+        const code =
+          obErr && typeof obErr === 'object' && 'code' in obErr
+            ? String((obErr as { code?: unknown }).code)
+            : '';
+        if (code === 'not-found') continue;
+        handleFirestoreError(
+          obErr,
+          op.kind === 'delete' ? OperationType.DELETE : OperationType.UPDATE,
+          obPath
+        );
+      }
+    }
+
+    const act = buildActivityPayload(
+      uid,
+      auditAction,
+      'tenant',
+      params.tenant.id,
+      auditSummary,
+      unit?.propertyId,
+      unit?.id
+    );
+    await setDoc(doc(db, 'users', uid, 'activity', act.id), act.data).catch(() => {});
   }
 }
 

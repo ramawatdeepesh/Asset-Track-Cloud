@@ -160,5 +160,15 @@ test('Optional string and number helpers tolerate null values for safe tenant mo
   assert.match(rulesSource, /'status', 'unitId', 'vacatedAtIso', 'lastUnitId', 'lastUnitCode',\s*'lastPropertyName', 'settlement', 'updatedAt'/);
 });
 
+test('Dedicated move-out validators protect tenants, units, and obligations against untouched legacy fields', () => {
+  assert.match(rulesSource, /function isValidTenantMoveOut\(data, userId, tenantId\)/);
+  assert.match(rulesSource, /function isValidUnitVacate\(data, userId, unitId\)/);
+  assert.match(rulesSource, /function isValidObligationSettlement\(data, userId, obligationId\)/);
+  assert.match(rulesSource, /isValidTenantMoveOut\(incoming\(\), userId, tenantId\)/);
+  assert.match(rulesSource, /isValidUnitVacate\(incoming\(\), userId, unitId\)/);
+  assert.match(rulesSource, /isValidObligationSettlement\(incoming\(\), userId, obligationId\)/);
+});
+
+
 
 

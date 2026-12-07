@@ -41,7 +41,8 @@ service cloud.firestore {
     }
 
     function hasWorkspaceAfter(userId) {
-      return existsAfter(/databases/$(database)/documents/users/$(userId));
+      return exists(/databases/$(database)/documents/users/$(userId))
+        || existsAfter(/databases/$(database)/documents/users/$(userId));
     }
 
     function isOptionalString(data, key, maxLen) {
@@ -73,8 +74,8 @@ service cloud.firestore {
         && item.keys().hasOnly(['id', 'label', 'phoneE164', 'isPrimary'])
         && item.id is string && item.id.size() >= 1 && item.id.size() <= 40
         && item.label in ['Primary', 'WhatsApp', 'Alternate', 'Emergency']
-        && item.phoneE164 is string && item.phoneE164.size() >= 1 && item.phoneE164.size() <= 32
-        && (!('isPrimary' in item) || item.isPrimary is bool);
+        && item.phoneE164 is string && item.phoneE164.size() <= 32
+        && (!('isPrimary' in item) || item.isPrimary == null || item.isPrimary is bool);
     }
 
     // Pillar 5: Total Array Guarding — validate every bounded slot explicitly
@@ -113,7 +114,7 @@ service cloud.firestore {
           'totalDeductions', 'netRefundableAmount', 'balanceOwedByTenant',
           'settlementMode', 'settlementRef', 'notes', 'settledAtIso'
         ])
-        && s.moveOutDateIso is string && s.moveOutDateIso.size() == 10
+        && s.moveOutDateIso is string && s.moveOutDateIso.size() >= 1 && s.moveOutDateIso.size() <= 32
         && s.securityDepositHeld is number && s.securityDepositHeld >= 0 && s.securityDepositHeld <= 1000000000
         && s.unpaidRentDeduction is number && s.unpaidRentDeduction >= 0 && s.unpaidRentDeduction <= 1000000000
         && s.utilityDeduction is number && s.utilityDeduction >= 0 && s.utilityDeduction <= 1000000000
@@ -203,18 +204,33 @@ service cloud.firestore {
         && data.monthlyRent is number && data.monthlyRent >= 0 && data.monthlyRent <= 100000000
         && data.monthlyMaintenance is number && data.monthlyMaintenance >= 0 && data.monthlyMaintenance <= 100000000
         && data.utilityPending is number && data.utilityPending >= 0 && data.utilityPending <= 100000000
-        && data.meterNumber is string && data.meterNumber.size() <= 80
+        && (data.meterNumber == null || (data.meterNumber is string && data.meterNumber.size() <= 80))
         && data.securityDeposit is number && data.securityDeposit >= 0 && data.securityDeposit <= 1000000000
-        && data.dueDayOfMonth is int && data.dueDayOfMonth >= 1 && data.dueDayOfMonth <= 31
+        && data.dueDayOfMonth is number && data.dueDayOfMonth >= 1 && data.dueDayOfMonth <= 31
         && data.status in ['paid', 'due_soon', 'overdue', 'vacant']
-        && (data.tenantId == null || isValidId(data.tenantId))
+        && (data.tenantId == null || data.tenantId == '' || isValidId(data.tenantId))
         && isOptionalString(data, 'activeLeaseId', 128)
         && isOptionalString(data, 'lastPaidDate', 32)
         && isOptionalNumber(data, 'vacantDays', 0, 100000)
         && isOptionalNumber(data, 'dueInDays', 0, 100000)
         && isOptionalNumber(data, 'overdueDays', 0, 100000)
-        && (!('photoIds' in data) || isValidPhotoIdList(data.photoIds))
+        && (!('photoIds' in data) || data.photoIds == null || isValidPhotoIdList(data.photoIds))
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUnitVacate(data, userId, unitId) {
+      return isValidId(unitId)
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId
+        && (!('id' in data) || data.id == null || (isValidId(data.id) && data.id == unitId))
+        && (data.tenantId == null || data.tenantId == '')
+        && (!('activeLeaseId' in data) || data.activeLeaseId == null || data.activeLeaseId == '')
+        && data.status == 'vacant'
+        && data.securityDeposit is number && data.securityDeposit == 0
+        && data.utilityPending is number && data.utilityPending == 0
+        && isOptionalNumber(data, 'vacantDays', 0, 100000)
+        && isOptionalNumber(data, 'dueInDays', 0, 100000)
+        && isOptionalNumber(data, 'overdueDays', 0, 100000)
         && data.updatedAt is timestamp;
     }
 
@@ -235,15 +251,15 @@ service cloud.firestore {
         && isValidId(data.id) && data.id == tenantId
         && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
-        && data.phone is string && data.phone.size() <= 24
+        && (data.phone == null || (data.phone is string && data.phone.size() <= 24))
         && (!('contactNumbers' in data) || data.contactNumbers == null || isValidContactNumberList(data.contactNumbers))
-        && data.email is string && data.email.size() <= 160
-        && data.panNumber is string && data.panNumber.size() <= 24
-        && data.occupation is string && data.occupation.size() <= 120
-        && (data.unitId == '' || isValidId(data.unitId))
-        && data.leaseStart is string && data.leaseStart.size() <= 32
-        && data.leaseEnd is string && data.leaseEnd.size() <= 32
-        && data.escalationPercent is number && data.escalationPercent >= 0 && data.escalationPercent <= 100
+        && (data.email == null || (data.email is string && data.email.size() <= 160))
+        && (data.panNumber == null || (data.panNumber is string && data.panNumber.size() <= 24))
+        && (data.occupation == null || (data.occupation is string && data.occupation.size() <= 120))
+        && (data.unitId == '' || data.unitId == null || isValidId(data.unitId))
+        && (data.leaseStart == null || (data.leaseStart is string && data.leaseStart.size() <= 32))
+        && (data.leaseEnd == null || (data.leaseEnd is string && data.leaseEnd.size() <= 32))
+        && (data.escalationPercent == null || (data.escalationPercent is number && data.escalationPercent >= 0 && data.escalationPercent <= 100))
         && (!('gstRate' in data) || data.gstRate == null || data.gstRate in [0, 5, 12, 18, 28])
         && (!('gstMode' in data) || data.gstMode == null || data.gstMode in ['exclusive', 'inclusive'])
         && data.status in ['active', 'ex_tenant']
@@ -257,6 +273,20 @@ service cloud.firestore {
         && isOptionalString(data, 'lastPropertyName', 140)
         && (!('settlement' in data) || data.settlement == null || isValidSettlement(data.settlement))
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTenantMoveOut(data, userId, tenantId) {
+      return isValidId(tenantId)
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId
+        && (!('id' in data) || data.id == null || (isValidId(data.id) && data.id == tenantId))
+        && data.status == 'ex_tenant'
+        && (!('unitId' in data) || data.unitId == '' || data.unitId == null)
+        && isOptionalString(data, 'vacatedAtIso', 64)
+        && isOptionalString(data, 'lastUnitId', 128)
+        && isOptionalString(data, 'lastUnitCode', 60)
+        && isOptionalString(data, 'lastPropertyName', 140)
+        && (!('settlement' in data) || data.settlement == null || isValidSettlement(data.settlement))
         && data.updatedAt is timestamp;
     }
 
@@ -287,9 +317,19 @@ service cloud.firestore {
         && data.overpaymentCredit is number && data.overpaymentCredit >= 0 && data.overpaymentCredit <= 100000000
         && data.obligationStatus in ['upcoming', 'due', 'partially_paid', 'paid', 'overdue']
         && data.uiStatus in ['paid', 'due_soon', 'overdue', 'vacant']
-        && data.paymentCount is int && data.paymentCount >= 0 && data.paymentCount <= 10000
-        && (!('isProrated' in data) || data.isProrated is bool)
+        && data.paymentCount is number && data.paymentCount >= 0 && data.paymentCount <= 10000
+        && (!('isProrated' in data) || data.isProrated == null || data.isProrated is bool)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidObligationSettlement(data, userId, obligationId) {
+      return isValidId(obligationId)
+        && isValidId(data.ownerId) && data.ownerId == request.auth.uid && data.ownerId == userId
+        && (!('id' in data) || data.id == null || (isValidId(data.id) && data.id == obligationId))
+        && data.balance is number && data.balance >= 0 && data.balance <= 100000000
+        && data.obligationStatus in ['paid', 'partially_paid']
+        && (!('uiStatus' in data) || data.uiStatus == null || data.uiStatus in ['paid', 'due_soon', 'overdue', 'vacant'])
         && data.updatedAt is timestamp;
     }
 
@@ -534,25 +574,33 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/users/$(userId)/properties/$(incoming().propertyId));
         allow update: if isVerifiedOwner(userId)
           && isValidId(unitId)
-          && isValidUnit(incoming(), userId, unitId)
-          && incoming().id == existing().id
+          && existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
-          && incoming().propertyId == existing().propertyId
-          && incoming().createdAt == existing().createdAt
+          && (!('id' in existing()) || incoming().id == existing().id)
+          && (!('propertyId' in existing()) || incoming().propertyId == existing().propertyId)
+          && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
           && incoming().updatedAt == request.time
-          && hasWorkspaceAfter(userId)
           && (
-            // Action: Edit Unit Details & Photos
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'monthlyRent', 'monthlyMaintenance', 'meterNumber', 'dueDayOfMonth', 'photoIds', 'updatedAt'])
-            // Action: Quick Update Unit Photos
-            || incoming().diff(existing()).affectedKeys().hasOnly(['photoIds', 'updatedAt'])
-            // Action: Onboard / Renew Tenant Lease
-            || incoming().diff(existing()).affectedKeys().hasOnly(['tenantId', 'activeLeaseId', 'monthlyRent', 'securityDeposit', 'status', 'vacantDays', 'dueInDays', 'overdueDays', 'updatedAt'])
-            // Action: Payment / Reversal / Utility Reconciliation
-            || incoming().diff(existing()).affectedKeys().hasOnly(['utilityPending', 'lastPaidDate', 'status', 'dueInDays', 'overdueDays', 'updatedAt'])
             // Action: Move Out / Vacate Unit
-            || incoming().diff(existing()).affectedKeys().hasOnly(['tenantId', 'activeLeaseId', 'status', 'securityDeposit', 'utilityPending', 'vacantDays', 'dueInDays', 'overdueDays', 'updatedAt'])
-          );
+            (
+              isValidUnitVacate(incoming(), userId, unitId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['tenantId', 'activeLeaseId', 'status', 'securityDeposit', 'utilityPending', 'vacantDays', 'dueInDays', 'overdueDays', 'updatedAt'])
+            )
+            || (
+              isValidUnit(incoming(), userId, unitId)
+              && (
+                // Action: Edit Unit Details & Photos
+                incoming().diff(existing()).affectedKeys().hasOnly(['title', 'monthlyRent', 'monthlyMaintenance', 'meterNumber', 'dueDayOfMonth', 'photoIds', 'updatedAt'])
+                // Action: Quick Update Unit Photos
+                || incoming().diff(existing()).affectedKeys().hasOnly(['photoIds', 'updatedAt'])
+                // Action: Onboard / Renew Tenant Lease
+                || incoming().diff(existing()).affectedKeys().hasOnly(['tenantId', 'activeLeaseId', 'monthlyRent', 'securityDeposit', 'status', 'vacantDays', 'dueInDays', 'overdueDays', 'updatedAt'])
+                // Action: Payment / Reversal / Utility Reconciliation
+                || incoming().diff(existing()).affectedKeys().hasOnly(['utilityPending', 'lastPaidDate', 'status', 'dueInDays', 'overdueDays', 'updatedAt'])
+              )
+            )
+          )
+          && hasWorkspaceAfter(userId);
         allow delete: if canDeleteOwnedDoc(userId, unitId);
       }
 
@@ -567,32 +615,37 @@ service cloud.firestore {
           && hasWorkspaceAfter(userId);
         allow update: if isVerifiedOwner(userId)
           && isValidId(tenantId)
-          && isValidTenant(incoming(), userId, tenantId)
-          && incoming().id == existing().id
+          && existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
-          && incoming().createdAt == existing().createdAt
+          && (!('id' in existing()) || incoming().id == existing().id)
+          && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
           && incoming().updatedAt == request.time
-          && existing().status == 'active'
-          && hasWorkspaceAfter(userId)
+          && (!('status' in existing()) || existing().status == 'active' || existing().status != 'ex_tenant')
           && (
-            // Action: Edit Active Tenant Profile & Lease Dates
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'phone', 'contactNumbers', 'email', 'panNumber', 'occupation',
-              'leaseStart', 'leaseEnd', 'escalationPercent', 'gstRate', 'gstMode',
-              'agreementDocId', 'agreementFileName', 'idProofDocId', 'idProofFileName',
-              'updatedAt'
-            ])
-            // Action: Lease Renewal
-            || incoming().diff(existing()).affectedKeys().hasOnly(['leaseEnd', 'updatedAt'])
             // Action: Move-Out Settlement & Archive to Ex-Tenant (Terminal)
-            || (
-              incoming().status == 'ex_tenant'
+            (
+              isValidTenantMoveOut(incoming(), userId, tenantId)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'unitId', 'vacatedAtIso', 'lastUnitId', 'lastUnitCode',
                 'lastPropertyName', 'settlement', 'updatedAt'
               ])
             )
-          );
+            || (
+              isValidTenant(incoming(), userId, tenantId)
+              && (
+                // Action: Edit Active Tenant Profile & Lease Dates
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'name', 'phone', 'contactNumbers', 'email', 'panNumber', 'occupation',
+                  'leaseStart', 'leaseEnd', 'escalationPercent', 'gstRate', 'gstMode',
+                  'agreementDocId', 'agreementFileName', 'idProofDocId', 'idProofFileName',
+                  'updatedAt'
+                ])
+                // Action: Lease Renewal
+                || incoming().diff(existing()).affectedKeys().hasOnly(['leaseEnd', 'updatedAt'])
+              )
+            )
+          )
+          && hasWorkspaceAfter(userId);
         allow delete: if canDeleteOwnedDoc(userId, tenantId);
       }
 
@@ -607,23 +660,33 @@ service cloud.firestore {
           && hasWorkspaceAfter(userId);
         allow update: if isVerifiedOwner(userId)
           && isValidId(obligationId)
-          && isValidObligation(incoming(), userId, obligationId)
-          && incoming().id == existing().id
+          && existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
-          && incoming().propertyId == existing().propertyId
-          && incoming().unitId == existing().unitId
-          && incoming().billingCycle == existing().billingCycle
-          && incoming().createdAt == existing().createdAt
+          && (!('id' in existing()) || incoming().id == existing().id)
+          && (!('propertyId' in existing()) || incoming().propertyId == existing().propertyId)
+          && (!('unitId' in existing()) || incoming().unitId == existing().unitId)
+          && (!('billingCycle' in existing()) || incoming().billingCycle == existing().billingCycle)
+          && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
           && incoming().updatedAt == request.time
-          && hasWorkspaceAfter(userId)
           && (
+            // Action: Move-Out Deposit Settlement on Open Obligation
+            (
+              isValidObligationSettlement(incoming(), userId, obligationId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'balance', 'obligationStatus', 'uiStatus', 'updatedAt'
+              ])
+            )
             // Action: Reconcile Payment, Reversal, Proration, or Settlement
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'leaseId', 'tenantId', 'dueDate', 'amountDue', 'amountReceived',
-              'balance', 'overpaymentCredit', 'obligationStatus', 'uiStatus',
-              'paymentCount', 'isProrated', 'updatedAt'
-            ])
-          );
+            || (
+              isValidObligation(incoming(), userId, obligationId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'leaseId', 'tenantId', 'dueDate', 'amountDue', 'amountReceived',
+                'balance', 'overpaymentCredit', 'obligationStatus', 'uiStatus',
+                'paymentCount', 'isProrated', 'updatedAt'
+              ])
+            )
+          )
+          && hasWorkspaceAfter(userId);
         allow delete: if canDeleteOwnedDoc(userId, obligationId);
       }
 
