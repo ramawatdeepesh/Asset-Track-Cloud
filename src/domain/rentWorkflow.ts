@@ -1,9 +1,12 @@
 import type {
+  LandlordProfile,
   LedgerEntry,
   ObligationLifecycleStatus,
   PaymentMode,
+  Property,
   RentObligation,
   RentStatus,
+  Unit,
 } from '../types/assetTrack.ts';
 
 /**
@@ -727,6 +730,49 @@ function formatDateReadableIndian(iso: string): string {
   return `${String(day).padStart(2, '0')} ${months[month - 1]} ${year}`;
 }
 
+/**
+ * Builds an NPCI-compliant UPI deep link (`upi://pay?...`) for one-tap payment
+ * via GPay, PhonePe, Paytm, BHIM, or any UPI app.
+ * Returns null if the UPI ID is missing or malformed.
+ */
+export function buildUpiPaymentLink(params: {
+  upiId?: string;
+  payeeName?: string;
+  amountRupees?: number;
+  transactionNote?: string;
+}): string | null {
+  const cleanUpi = (params.upiId ?? '').trim();
+  if (!cleanUpi || !/^[^\s@]+@[^\s@]+$/.test(cleanUpi)) {
+    return null;
+  }
+
+  const queryParts: string[] = [`pa=${encodeURIComponent(cleanUpi)}`];
+
+  const cleanPayee = (params.payeeName ?? 'Landlord').replace(/\s+/g, ' ').trim().slice(0, 60);
+  if (cleanPayee) {
+    queryParts.push(`pn=${encodeURIComponent(cleanPayee)}`);
+  }
+
+  if (
+    typeof params.amountRupees === 'number' &&
+    Number.isFinite(params.amountRupees) &&
+    params.amountRupees > 0
+  ) {
+    const rounded = Math.round(params.amountRupees * 100) / 100;
+    const amStr = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+    queryParts.push(`am=${encodeURIComponent(amStr)}`);
+  }
+
+  queryParts.push('cu=INR');
+
+  const cleanNote = (params.transactionNote ?? '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 50);
+  if (cleanNote) {
+    queryParts.push(`tn=${encodeURIComponent(cleanNote)}`);
+  }
+
+  return `upi://pay?${queryParts.join('&')}`;
+}
+
 export function buildWhatsAppReminderDraft(params: {
   tenantName: string;
   propertyName: string;
@@ -744,6 +790,20 @@ export function buildWhatsAppReminderDraft(params: {
   const cycleText = params.billingCycleLabel ? ` (${params.billingCycleLabel})` : '';
   const propertyUnitLine = `${params.propertyName} — ${params.unitCode}${params.unitTitle ? ` (${params.unitTitle})` : ''}`;
 
+  const upiLink = buildUpiPaymentLink({
+    upiId: params.upiId,
+    payeeName: params.landlordName,
+    amountRupees: params.balanceRupees,
+    transactionNote: `Rent ${params.unitCode}${params.billingCycleLabel ? ` ${params.billingCycleLabel}` : ''}`,
+  });
+
+  const paymentLines = params.upiId
+    ? [
+        `Please remit via UPI (${params.upiId}) or bank transfer and share your payment reference so we can record it.`,
+        ...(upiLink ? [`Pay directly via UPI: ${upiLink}`] : []),
+      ]
+    : ['Please share your payment reference once remitted so we can record it.'];
+
   return [
     `Namaste ${firstName},`,
     '',
@@ -752,9 +812,7 @@ export function buildWhatsAppReminderDraft(params: {
     `• Due Date: ${dueReadable}`,
     `• Outstanding Balance: ${balanceText}`,
     '',
-    params.upiId
-      ? `Please remit via UPI (${params.upiId}) or bank transfer and share your payment reference so we can record it.`
-      : 'Please share your payment reference once remitted so we can record it.',
+    ...paymentLines,
     '',
     'Regards,',
     params.landlordName,
@@ -765,6 +823,116 @@ export function buildWhatsAppClickToChatUrl(rawPhone: string, message: string): 
   const intl = formatInternationalPhoneForWaMe(rawPhone);
   if (!intl) return null;
   return `https://wa.me/${intl}?text=${encodeURIComponent(message)}`;
+}
+
+/**
+ * Resolves the best WhatsApp-capable phone number for a tenant:
+ * prefers a contact labeled WhatsApp, then primary contact, then first valid contact, then legacy phone.
+ */
+export function resolvePreferredTenantWhatsAppPhone(
+  tenant?: {
+    phone?: string;
+    contactNumbers?: Array<{
+      phoneE164?: string;
+      phone?: string;
+      label?: string;
+      isPrimary?: boolean;
+    }>;
+  } | null
+): string | null {
+  if (!tenant) return null;
+  const contacts = Array.isArray(tenant.contactNumbers) ? tenant.contactNumbers : [];
+  const getPhone = (c: { phoneE164?: string; phone?: string }): string =>
+    (c.phoneE164 ?? c.phone ?? '').trim();
+
+  const whatsappLabeled = contacts.find((c) => {
+    const p = getPhone(c);
+    return /whatsapp/i.test(c.label ?? '') && Boolean(p && formatInternationalPhoneForWaMe(p));
+  });
+  if (whatsappLabeled) return getPhone(whatsappLabeled);
+
+  const primary = contacts.find((c) => {
+    const p = getPhone(c);
+    return Boolean(c.isPrimary && p && formatInternationalPhoneForWaMe(p));
+  });
+  if (primary) return getPhone(primary);
+
+  const firstValid = contacts.find((c) => {
+    const p = getPhone(c);
+    return Boolean(p && formatInternationalPhoneForWaMe(p));
+  });
+  if (firstValid) return getPhone(firstValid);
+
+  if (tenant.phone && formatInternationalPhoneForWaMe(tenant.phone)) {
+    return tenant.phone;
+  }
+  return null;
+}
+
+/**
+ * Builds a WhatsApp share URL. Targets the tenant's phone directly when available,
+ * otherwise falls back to WhatsApp's contact picker (`https://wa.me/?text=...`).
+ */
+export function buildWhatsAppShareUrl(
+  rawPhone: string | null | undefined,
+  message: string
+): string {
+  if (rawPhone) {
+    const direct = buildWhatsAppClickToChatUrl(rawPhone, message);
+    if (direct) return direct;
+  }
+  return `https://wa.me/?text=${encodeURIComponent(message)}`;
+}
+
+/**
+ * Formats a concise, HRA-ready WhatsApp rent receipt for one-tap sharing with a tenant.
+ */
+export function buildWhatsAppRentReceiptDraft(params: {
+  entry: LedgerEntry;
+  unit?: Unit;
+  property?: Property;
+  tenantName?: string;
+  landlordProfile: LandlordProfile;
+}): string {
+  const { entry, unit, property, landlordProfile } = params;
+  const tenantDisplay = params.tenantName?.trim() || entry.tenantName || 'Tenant';
+  const isAdvance = entry.entryType === 'Advance Rent';
+  const headerTitle = isAdvance ? 'ADVANCE RENT RECEIPT' : 'RENT RECEIPT';
+  const paidDateLabel = /^\d{4}-\d{2}-\d{2}$/.test(entry.date)
+    ? formatDateReadableIndian(entry.date)
+    : entry.date;
+  const receiptRef = entry.referenceId || entry.id;
+  const premises = [
+    unit?.unitCode,
+    property?.name,
+    property?.locality ? `${property.locality}, ${property.city}` : property?.city,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const lines: string[] = [
+    `*${headerTitle} — ${entry.billingCycle}*`,
+    `Receipt Ref: ${receiptRef}`,
+    `Date: ${paidDateLabel}`,
+    '',
+    `Received from: *${tenantDisplay}*`,
+    ...(premises ? [`Premises: ${premises}`] : []),
+    '',
+    `• Rent: ${formatInrSimple(entry.rentAmount)}`,
+    ...(entry.utilityAmount > 0 ? [`• Utilities: ${formatInrSimple(entry.utilityAmount)}`] : []),
+    ...(entry.gstApplicable && (entry.gstAmount ?? 0) > 0
+      ? [`• GST (${entry.gstRate ?? 0}%): ${formatInrSimple(entry.gstAmount ?? 0)}`]
+      : []),
+    `*Total Paid: ${formatInrSimple(entry.totalAmount)}*`,
+    `Payment Mode: ${entry.mode}`,
+    '',
+    `Landlord: ${landlordProfile.name || 'Landlord'}`,
+    ...(landlordProfile.pan?.trim() ? [`Landlord PAN: ${landlordProfile.pan.trim().toUpperCase()}`] : []),
+    '',
+    'Thank you for your payment!',
+  ];
+
+  return lines.join('\n');
 }
 
 export interface AdvanceRentMonthAllocation {

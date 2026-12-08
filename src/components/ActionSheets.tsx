@@ -60,13 +60,17 @@ import {
 import {
   addMonthsDateOnly,
   buildAdvanceRentSchedule,
+  buildUpiPaymentLink,
   buildWhatsAppClickToChatUrl,
   buildWhatsAppReminderDraft,
+  buildWhatsAppRentReceiptDraft,
+  buildWhatsAppShareUrl,
   calculateProratedRentForMoveIn,
   detectDuplicateOrLikelyDuplicatePayment,
   formatBillingCycleLabel,
   formatInternationalPhoneForWaMe,
   resolveCycleDueDate,
+  resolvePreferredTenantWhatsAppPhone,
   selectPaymentTargetObligation,
   shiftBillingCycle,
   toDateOnlyInTimeZone,
@@ -154,12 +158,15 @@ interface RecordPaymentSheetProps {
   onClose: () => void;
   units: Unit[];
   tenants: Tenant[];
+  properties?: Property[];
   obligations?: RentObligation[];
   existingEntries?: LedgerEntry[];
+  landlordProfile?: LandlordProfile;
   initialUnit: Unit | null;
   initialMode?: 'regular' | 'advance';
   defaultGstRate?: GstRateOption;
   referenceDateIso?: string;
+  onOpenReceipt?: (entry: LedgerEntry) => void;
   onSubmit: (payload: {
     unitId: string;
     obligationId?: string;
@@ -176,7 +183,7 @@ interface RecordPaymentSheetProps {
     isAdvanceRent?: boolean;
     advanceStartCycle?: string;
     advanceMonthsCount?: number;
-  }) => Promise<void> | void;
+  }) => Promise<LedgerEntry | void> | LedgerEntry | void;
 }
 
 const BRD_PAYMENT_MODES: ReadonlyArray<PaymentMode> = [
@@ -191,12 +198,15 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
   onClose,
   units,
   tenants,
+  properties = [],
   obligations = [],
   existingEntries = [],
+  landlordProfile = DEFAULT_LANDLORD_PROFILE,
   initialUnit,
   initialMode = 'regular',
   defaultGstRate = 0,
   referenceDateIso,
+  onOpenReceipt,
   onSubmit,
 }) => {
   const effectiveRefDate = referenceDateIso ?? getTodayIstIso();
@@ -285,6 +295,13 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
   const [duplicateAcknowledged, setDuplicateAcknowledged] = useState(false);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [recordedReceipt, setRecordedReceipt] = useState<{
+    entry: LedgerEntry;
+    unit?: Unit;
+    property?: Property;
+    tenant?: Tenant;
+  } | null>(null);
+  const [copiedReceiptText, setCopiedReceiptText] = useState(false);
   const [errors, setErrors] = useState<{
     amount?: string;
     date?: string;
@@ -398,6 +415,8 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
     setDuplicateAcknowledged(false);
     setReceiptFile(null);
     setIsSubmitting(false);
+    setRecordedReceipt(null);
+    setCopiedReceiptText(false);
     setErrors({});
   }, [isOpen, initialUnit, initialMode, occupiedUnits, effectiveRefDate, defaultGstRate]);
 
@@ -566,7 +585,7 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
 
     setIsSubmitting(true);
     try {
-      await onSubmit({
+      const savedEntry = await onSubmit({
         unitId: selectedUnitId,
         obligationId: isAdvanceMode ? undefined : activeObligation?.id,
         rentAmount: Math.max(0, rentAmount),
@@ -584,7 +603,17 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
         advanceMonthsCount: isAdvanceMode ? advanceMonthsCount : undefined,
       });
       setSubmissionId(makeSubmissionId());
-      onClose();
+      if (savedEntry) {
+        const matchedProp = properties.find((p) => p.id === (selectedUnit?.propertyId ?? savedEntry.propertyId));
+        setRecordedReceipt({
+          entry: savedEntry,
+          unit: selectedUnit,
+          property: matchedProp,
+          tenant,
+        });
+      } else {
+        onClose();
+      }
     } catch {
       // Parent displays error toast; keep sheet open for user correction
     } finally {
@@ -594,6 +623,139 @@ export const RecordPaymentSheet: React.FC<RecordPaymentSheetProps> = ({
 
   const requiresManualVerificationDisclosure =
     mode === 'UPI' || mode === 'Bank Transfer';
+
+  if (recordedReceipt) {
+    const waReceiptText = buildWhatsAppRentReceiptDraft({
+      entry: recordedReceipt.entry,
+      unit: recordedReceipt.unit,
+      property: recordedReceipt.property,
+      tenantName: recordedReceipt.tenant?.name,
+      landlordProfile,
+    });
+    const preferredPhone = resolvePreferredTenantWhatsAppPhone(recordedReceipt.tenant);
+    const waReceiptUrl = buildWhatsAppShareUrl(preferredPhone, waReceiptText);
+
+    return (
+      <BottomSheet
+        isOpen={isOpen}
+        onClose={onClose}
+        title="Payment Recorded"
+        subtitle={`${recordedReceipt.entry.tenantName} · ${recordedReceipt.unit?.unitCode ?? 'Unit'}`}
+        footer={
+          <div className="space-y-2.5">
+            <a
+              href={waReceiptUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-[8px] bg-[#059669] px-4 text-[14px] font-semibold text-white hover:bg-[#047857] transition-colors"
+            >
+              <MessageSquare className="h-4 w-4" />
+              <span>Send Rent Receipt on WhatsApp</span>
+            </a>
+            <div className="flex items-center gap-2.5">
+              {onOpenReceipt && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = recordedReceipt.entry;
+                    onClose();
+                    onOpenReceipt(target);
+                  }}
+                  className="inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#E2E8F0] bg-white px-3 text-[13px] font-semibold text-[#0F172A] hover:bg-[#F8F9FB] transition-colors"
+                >
+                  <FileText className="h-4 w-4 text-[#475569]" />
+                  <span>PDF Receipt</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex h-11 flex-1 items-center justify-center rounded-[8px] border border-[#E2E8F0] bg-[#F8F9FB] px-3 text-[13px] font-semibold text-[#0F172A] hover:bg-[#F1F4F8] transition-colors"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div className="rounded-[12px] border border-[#A7F3D0] bg-[#ECFDF5] p-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#059669] text-white">
+                <Check className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[#065F46]">
+                  {recordedReceipt.entry.entryType}
+                </div>
+                <div className="text-[20px] font-bold text-[#0F172A] tabular-nums">
+                  {formatINR(recordedReceipt.entry.totalAmount)}
+                </div>
+              </div>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2 border-t border-[#A7F3D0] pt-3 text-[12px] text-[#065F46]">
+              <div>
+                <div className="text-[10.5px] opacity-80">Billing Cycle</div>
+                <div className="font-semibold text-[#0F172A]">{recordedReceipt.entry.billingCycle}</div>
+              </div>
+              <div>
+                <div className="text-[10.5px] opacity-80">Payment Mode</div>
+                <div className="font-semibold text-[#0F172A]">{recordedReceipt.entry.mode}</div>
+              </div>
+              <div>
+                <div className="text-[10.5px] opacity-80">Date</div>
+                <div className="font-semibold text-[#0F172A] tabular-nums">
+                  {formatIndianDate(recordedReceipt.entry.date)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10.5px] opacity-80">Reference</div>
+                <div className="font-semibold text-[#0F172A] truncate">
+                  {recordedReceipt.entry.referenceId || 'Logged'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-[12px] border border-[#E2E8F0] bg-[#F8F9FB] p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-semibold text-[#0F172A]">
+                WhatsApp Receipt Preview
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(waReceiptText);
+                    setCopiedReceiptText(true);
+                    setTimeout(() => setCopiedReceiptText(false), 2000);
+                  } catch {
+                    // ignore clipboard fallback
+                  }
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-[#E2E8F0] bg-white px-2 text-[11px] font-semibold text-[#475569] hover:text-[#0F172A]"
+              >
+                {copiedReceiptText ? (
+                  <>
+                    <Check className="h-3 w-3 text-[#059669]" />
+                    <span className="text-[#059669]">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>Copy Text</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <pre className="whitespace-pre-wrap break-words font-sans text-[12px] leading-5 text-[#334155]">
+              {waReceiptText}
+            </pre>
+          </div>
+        </div>
+      </BottomSheet>
+    );
+  }
 
   return (
     <BottomSheet
@@ -1245,11 +1407,34 @@ export const WhatsAppReminderSheet: React.FC<WhatsAppReminderSheetProps> = ({
   const [selectedContactId, setSelectedContactId] = useState<string>('');
   const [message, setMessage] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedUpiLink, setCopiedUpiLink] = useState(false);
   const [openedWhatsApp, setOpenedWhatsApp] = useState(false);
   const [isSavingLog, setIsSavingLog] = useState(false);
 
   const selectedContact =
     contactOptions.find((c) => c.id === selectedContactId) ?? contactOptions[0] ?? null;
+
+  const currentCycle = getTodayIstIso().slice(0, 7);
+  const reminderBalanceRupees = obligation
+    ? obligation.balance
+    : unit
+      ? unit.status === 'paid'
+        ? 0
+        : unit.monthlyRent + unit.utilityPending
+      : 0;
+  const reminderCycleLabel = obligation
+    ? formatBillingCycleLabel(obligation.billingCycle)
+    : formatBillingCycleLabel(currentCycle);
+
+  const upiPaymentLink = useMemo(() => {
+    if (!unit) return null;
+    return buildUpiPaymentLink({
+      upiId: landlordProfile.upiId,
+      payeeName: landlordProfile.name,
+      amountRupees: reminderBalanceRupees,
+      transactionNote: `Rent ${unit.unitCode} ${reminderCycleLabel}`,
+    });
+  }, [unit, landlordProfile.upiId, landlordProfile.name, reminderBalanceRupees, reminderCycleLabel]);
 
   useEffect(() => {
     if (!unit || !tenant || !isOpen) return;
@@ -1259,17 +1444,8 @@ export const WhatsAppReminderSheet: React.FC<WhatsAppReminderSheetProps> = ({
       contactOptions[0];
     if (defaultContact) setSelectedContactId(defaultContact.id);
 
-    const currentCycle = getTodayIstIso().slice(0, 7);
     const dueDateIso =
       obligation?.dueDate ?? resolveCycleDueDate(currentCycle, unit.dueDayOfMonth);
-    const balanceRupees = obligation
-      ? obligation.balance
-      : unit.status === 'paid'
-        ? 0
-        : unit.monthlyRent + unit.utilityPending;
-    const cycleLabel = obligation
-      ? formatBillingCycleLabel(obligation.billingCycle)
-      : formatBillingCycleLabel(currentCycle);
 
     setMessage(
       buildWhatsAppReminderDraft({
@@ -1278,16 +1454,27 @@ export const WhatsAppReminderSheet: React.FC<WhatsAppReminderSheetProps> = ({
         unitCode: unit.unitCode,
         unitTitle: unit.title,
         dueDateIso,
-        balanceRupees,
-        billingCycleLabel: cycleLabel,
+        balanceRupees: reminderBalanceRupees,
+        billingCycleLabel: reminderCycleLabel,
         landlordName: landlordProfile.name,
         upiId: landlordProfile.upiId,
       })
     );
     setCopied(false);
+    setCopiedUpiLink(false);
     setOpenedWhatsApp(false);
     setIsSavingLog(false);
-  }, [unit, tenant, property, obligation, isOpen, landlordProfile]);
+  }, [
+    unit,
+    tenant,
+    property,
+    obligation,
+    isOpen,
+    landlordProfile,
+    currentCycle,
+    reminderBalanceRupees,
+    reminderCycleLabel,
+  ]);
 
   if (!unit || !tenant) return null;
 
@@ -1300,6 +1487,17 @@ export const WhatsAppReminderSheet: React.FC<WhatsAppReminderSheetProps> = ({
       await navigator.clipboard.writeText(message);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleCopyUpiLink = async () => {
+    if (!upiPaymentLink) return;
+    try {
+      await navigator.clipboard.writeText(upiPaymentLink);
+      setCopiedUpiLink(true);
+      setTimeout(() => setCopiedUpiLink(false), 2000);
     } catch {
       // ignore clipboard errors
     }
@@ -1426,6 +1624,49 @@ export const WhatsAppReminderSheet: React.FC<WhatsAppReminderSheetProps> = ({
           </div>
         </div>
 
+        {/* Prefilled UPI Payment Link Card */}
+        {upiPaymentLink ? (
+          <div className="rounded-[12px] border border-[#BFDBFE] bg-[#EFF6FF] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[12px] font-semibold text-[#1E3A8A]">
+                  Prefilled UPI Payment Link Attached
+                </div>
+                <div className="mt-0.5 text-[11px] text-[#1D4ED8] truncate tabular-nums">
+                  {landlordProfile.upiId} · {formatINR(reminderBalanceRupees)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyUpiLink}
+                className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[7px] border border-[#93C5FD] bg-white px-2.5 text-[11.5px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE] transition-colors"
+              >
+                {copiedUpiLink ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#059669]" />
+                    <span className="text-[#059669]">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copy Link</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="rounded-[7px] bg-white/80 px-2.5 py-1.5 font-mono text-[10.5px] text-[#334155] break-all select-all">
+              {upiPaymentLink}
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-start gap-2 rounded-[10px] border border-[#FDE68A] bg-[#FFFBEB] p-2.5 text-[11.5px] leading-4 text-[#92400E]">
+            <Info className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+            <span>
+              Add your <strong>UPI ID</strong> in <strong>More → Landlord Profile</strong> to automatically include a one-tap UPI payment link in reminders.
+            </span>
+          </div>
+        )}
+
         {/* Editable Prefilled Message */}
         <div>
           <label htmlFor="wa-msg" className="mb-1.5 block text-[13px] font-semibold text-[#0F172A]">
@@ -1433,7 +1674,7 @@ export const WhatsAppReminderSheet: React.FC<WhatsAppReminderSheetProps> = ({
           </label>
           <textarea
             id="wa-msg"
-            rows={8}
+            rows={9}
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             className="asset-input-field w-full rounded-[8px] border border-[#E2E8F0] bg-white p-3.5 text-[13px] leading-5 text-[#0F172A]"
@@ -1600,9 +1841,20 @@ export const RentReceiptSheet: React.FC<RentReceiptSheetProps> = ({
         `Total Paid${hasGst ? ' (With GST)' : ''}: ${formatINR(entry.totalAmount)} (${amountInWords}) via ${entry.mode}`,
       ].join('\n');
 
+  const preferredWhatsAppPhone = resolvePreferredTenantWhatsAppPhone(tenant);
+  const whatsappReceiptDraft =
+    !isExpenseEntry && !isVoidOrReversal
+      ? buildWhatsAppRentReceiptDraft({
+          entry,
+          unit: unit ?? undefined,
+          property: property ?? undefined,
+          tenantName: tenant?.name,
+          landlordProfile,
+        })
+      : '';
   const whatsappReceiptUrl =
-    !isExpenseEntry && !isVoidOrReversal && tenant?.phone
-      ? buildWhatsAppClickToChatUrl(tenant.phone, receiptText)
+    !isExpenseEntry && !isVoidOrReversal
+      ? buildWhatsAppShareUrl(preferredWhatsAppPhone, whatsappReceiptDraft)
       : null;
 
   const handleCopy = async () => {

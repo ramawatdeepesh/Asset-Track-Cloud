@@ -105,6 +105,7 @@ import {
   RestoreEncryptedBackupSheet,
 } from './components/BackupSheets';
 import { MonthlyReportSheet } from './components/MonthlyReportSheet';
+import { AnnualTaxReportSheet } from './components/AnnualTaxReportSheet';
 import { ShareEnquirySheet } from './components/ShareEnquirySheet';
 import { LegalDocumentSheet } from './components/LegalDocumentSheet';
 import { EditExpenseSheet } from './components/EditExpenseSheet';
@@ -235,6 +236,7 @@ export default function App() {
   } | null>(null);
   const [isMonthlyReportOpen, setIsMonthlyReportOpen] = useState(false);
   const [monthlyReportInitMonth, setMonthlyReportInitMonth] = useState<string | undefined>(undefined);
+  const [isAnnualTaxReportOpen, setIsAnnualTaxReportOpen] = useState(false);
 
   // Edit / Delete / Move-Out sheets & filters
   const [editingProperty, setEditingProperty] = useState<Property | null>(null);
@@ -296,6 +298,7 @@ export default function App() {
     setPendingRestoreModal(null);
     setIsMonthlyReportOpen(false);
     setMonthlyReportInitMonth(undefined);
+    setIsAnnualTaxReportOpen(false);
     setIsResetAppConfirmOpen(false);
   };
 
@@ -681,6 +684,8 @@ export default function App() {
       const toastText = isAdvance
         ? `Recorded ${formatINR(gstBreakdown.totalWithGst)} advance rent (${monthsCount} ${monthsCount === 1 ? 'month' : 'months'}) for ${targetUnit.unitCode}`
         : `Saved ${formatINR(gstBreakdown.totalWithGst)}${gstBreakdown.gstApplicable ? ` (incl. ${gstBreakdown.gstRate}% GST)` : ''} for ${targetUnit.unitCode}`;
+      const recordedEntry =
+        portfolioStateRef.current.ledger.find((e) => e.id === paymentId) ?? fallbackEntry;
       showToast(
         toastText,
         'success',
@@ -692,6 +697,7 @@ export default function App() {
           },
         }
       );
+      return recordedEntry;
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Failed to save payment';
       showToast(msg.slice(0, 140), 'error');
@@ -1597,6 +1603,7 @@ export default function App() {
               properties={liveProperties}
               obligations={liveObligations}
               tenants={liveTenants}
+              landlordProfile={liveProfile}
               selectedMonth={ledgerMonthFilter}
               onSelectMonth={setLedgerMonthFilter}
               statusFilter={ledgerStatusFilter}
@@ -1618,6 +1625,7 @@ export default function App() {
               privacyMode={privacyMode}
               isPro={true}
               onOpenMonthlyReport={handleOpenMonthlyReport}
+              onOpenAnnualTaxReport={() => setIsAnnualTaxReportOpen(true)}
             />
           )}
 
@@ -1632,6 +1640,7 @@ export default function App() {
               propertyCount={liveProperties.length}
               unitCount={liveUnits.length}
               onOpenMonthlyReport={() => handleOpenMonthlyReport()}
+              onOpenAnnualTaxReport={() => setIsAnnualTaxReportOpen(true)}
               notificationPreferences={notificationPreferences}
               scheduledAlerts={scheduledOfflineAlerts}
               onUpdateNotificationPreferences={async (prefs) => {
@@ -1694,12 +1703,15 @@ export default function App() {
           onClose={() => setIsPaymentSheetOpen(false)}
           units={liveUnits}
           tenants={liveTenants}
+          properties={liveProperties}
           obligations={liveObligations}
           existingEntries={liveLedger}
+          landlordProfile={liveProfile}
           initialUnit={paymentSheetUnit}
           initialMode={paymentSheetMode}
           defaultGstRate={liveProfile.defaultGstRate}
           referenceDateIso={toDateOnlyInTimeZone(new Date(), 'Asia/Kolkata')}
+          onOpenReceipt={(entry) => setReceiptEntry(entry)}
           onSubmit={handleRecordPaymentSubmit}
         />
 
@@ -1984,6 +1996,18 @@ export default function App() {
           tenants={liveTenants}
           exTenants={liveExTenants}
           obligations={liveObligations}
+          ledger={liveLedger}
+          landlordProfile={liveProfile}
+          privacyMode={privacyMode}
+          onToast={showToast}
+        />
+
+        <AnnualTaxReportSheet
+          isOpen={isAnnualTaxReportOpen}
+          onClose={() => setIsAnnualTaxReportOpen(false)}
+          properties={liveProperties}
+          units={liveUnits}
+          tenants={liveTenants}
           ledger={liveLedger}
           landlordProfile={liveProfile}
           privacyMode={privacyMode}

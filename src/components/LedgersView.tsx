@@ -5,7 +5,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FileSpreadsheet,
   FileText,
+  MessageSquare,
   Paperclip,
   Pencil,
   Plus,
@@ -13,6 +15,7 @@ import {
   Search,
 } from 'lucide-react';
 import {
+  LandlordProfile,
   LedgerEntry,
   Property,
   RentObligation,
@@ -21,7 +24,10 @@ import {
 } from '../types/assetTrack';
 import { formatDisplayINR, formatIndianDate } from '../utils/formatters';
 import {
+  buildWhatsAppRentReceiptDraft,
+  buildWhatsAppShareUrl,
   formatBillingCycleLabel,
+  resolvePreferredTenantWhatsAppPhone,
   shiftBillingCycle,
   toDateOnlyInTimeZone,
 } from '../domain/rentWorkflow';
@@ -35,7 +41,18 @@ interface LedgersViewProps {
   units: Unit[];
   properties: Property[];
   obligations?: RentObligation[];
-  tenants?: Array<{ id: string; name: string }>;
+  tenants?: Array<{
+    id: string;
+    name: string;
+    phone?: string;
+    contactNumbers?: Array<{
+      phoneE164?: string;
+      phone?: string;
+      label?: string;
+      isPrimary?: boolean;
+    }>;
+  }>;
+  landlordProfile?: LandlordProfile;
   selectedMonth?: string;
   onSelectMonth?: (monthIso: string) => void;
   statusFilter?: LedgerFilter;
@@ -54,6 +71,7 @@ interface LedgersViewProps {
   privacyMode?: boolean;
   isPro?: boolean;
   onOpenMonthlyReport?: (monthIso?: string) => void;
+  onOpenAnnualTaxReport?: () => void;
 }
 
 export type LedgerFilter = 'all' | 'paid' | 'due_soon' | 'overdue';
@@ -64,6 +82,7 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
   properties,
   obligations = [],
   tenants = [],
+  landlordProfile = { name: 'Property Owner', upiId: '' },
   selectedMonth,
   onSelectMonth,
   statusFilter: controlledStatusFilter,
@@ -81,6 +100,7 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
   onExportSuccess,
   privacyMode = false,
   onOpenMonthlyReport,
+  onOpenAnnualTaxReport,
 }) => {
   const [search, setSearch] = useState('');
   const [internalStatusFilter, setInternalStatusFilter] = useState<LedgerFilter>('all');
@@ -445,6 +465,17 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
               <span>Monthly Report</span>
             </button>
           )}
+
+          {onOpenAnnualTaxReport && (
+            <button
+              type="button"
+              onClick={onOpenAnnualTaxReport}
+              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 text-[12px] font-semibold text-[#065F46] hover:bg-[#D1FAE5] transition-colors whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
+              <span>FY Tax Report</span>
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-4 gap-1 rounded-[10px] bg-[#F1F4F8] p-1">
@@ -584,6 +615,10 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
         <div className="divide-y divide-[#EDF2F7] rounded-[16px] border border-[#E2E8F0] bg-white elevation-tier-1 overflow-hidden">
           {filteredLedger.map((entry) => {
             const unit = unitMap.get(entry.unitId);
+            const property = propertyMap.get(entry.propertyId ?? unit?.propertyId ?? '');
+            const matchedTenant =
+              (entry.tenantId ? tenantMap.get(entry.tenantId) : undefined) ??
+              (unit?.tenantId ? tenantMap.get(unit.tenantId) : undefined);
             const obl = entry.obligationId ? obligationMap.get(entry.obligationId) : undefined;
             const isExpense =
               entry.entryKind === 'expense' ||
@@ -592,6 +627,23 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
             const isAdvanceRent = entry.entryType === 'Advance Rent';
             const isReversalEntry = entry.entryKind === 'reversal' || entry.totalAmount < 0;
             const isReversedOriginal = entry.receiptStatus === 'reversed';
+            const canQuickShareWhatsAppReceipt =
+              entry.status === 'paid' &&
+              !isExpense &&
+              !isReversalEntry &&
+              !isReversedOriginal;
+            const quickWhatsAppReceiptUrl = canQuickShareWhatsAppReceipt
+              ? buildWhatsAppShareUrl(
+                  resolvePreferredTenantWhatsAppPhone(matchedTenant),
+                  buildWhatsAppRentReceiptDraft({
+                    entry,
+                    unit,
+                    property,
+                    tenantName: matchedTenant?.name ?? entry.tenantName,
+                    landlordProfile,
+                  })
+                )
+              : null;
             const canReverse =
               Boolean(onReversePayment) &&
               entry.status === 'paid' &&
@@ -717,6 +769,19 @@ export const LedgersView: React.FC<LedgersViewProps> = ({
                             >
                               Reverse
                             </button>
+                          )}
+                          {quickWhatsAppReceiptUrl && (
+                            <a
+                              href={quickWhatsAppReceiptUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`Send WhatsApp rent receipt to ${entry.tenantName}`}
+                              title="Send rent receipt on WhatsApp"
+                              className="inline-flex h-10 items-center justify-center gap-1 rounded-[8px] border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 text-[12px] font-semibold text-[#065F46] hover:bg-[#D1FAE5] transition-colors"
+                            >
+                              <MessageSquare className="h-3.5 w-3.5" />
+                              <span className="hidden sm:inline">WhatsApp</span>
+                            </a>
                           )}
                           <button
                             type="button"

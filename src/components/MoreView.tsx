@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Download,
   FileBarChart2,
+  FileSpreadsheet,
   FileText,
   LogOut,
   RotateCcw,
@@ -45,6 +46,7 @@ interface MoreViewProps {
   propertyCount: number;
   unitCount: number;
   onOpenMonthlyReport: () => void;
+  onOpenAnnualTaxReport?: () => void;
   notificationPreferences: LocalNotificationPreferences;
   scheduledAlerts?: ScheduledOfflineAlertPreview[];
   onUpdateNotificationPreferences: (
@@ -81,6 +83,7 @@ export const MoreView: React.FC<MoreViewProps> = ({
   propertyCount,
   unitCount,
   onOpenMonthlyReport,
+  onOpenAnnualTaxReport,
   notificationPreferences,
   onUpdateNotificationPreferences,
   onUpdateProfile,
@@ -102,6 +105,9 @@ export const MoreView: React.FC<MoreViewProps> = ({
   );
   const [showGstSection, setShowGstSection] = useState(
     Boolean(profile.gstin || profile.gstLegalName || (profile.defaultGstRate ?? 0) > 0)
+  );
+  const [isProfileExpanded, setIsProfileExpanded] = useState(
+    !Boolean(profile.upiId || profile.pan || profile.gstin)
   );
   const [profileError, setProfileError] = useState<string | null>(null);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
@@ -182,7 +188,8 @@ export const MoreView: React.FC<MoreViewProps> = ({
         defaultGstRate,
       });
       setSavedFlag(true);
-      window.setTimeout(() => setSavedFlag(false), 2200);
+      setIsProfileExpanded(false);
+      window.setTimeout(() => setSavedFlag(false), 2600);
     } catch {
       setProfileError('Could not save profile right now. Please try again.');
     } finally {
@@ -318,19 +325,46 @@ export const MoreView: React.FC<MoreViewProps> = ({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
         {/* 2. Landlord Profile & Receipt Details */}
         <section className="rounded-[16px] border border-[#E2E8F0] bg-white p-4 elevation-tier-1 space-y-3.5">
-          <div className="flex items-center gap-2">
-            <UserCircle2 className="h-4 w-4 text-[#1D4ED8]" />
-            <div>
-              <h2 className="text-[15px] font-semibold text-[#0F172A]">
-                Landlord Profile
-              </h2>
-              <p className="text-[12px] text-[#64748B]">
-                Used on rent receipts, WhatsApp reminders, and reports
-              </p>
+          <button
+            type="button"
+            onClick={() => setIsProfileExpanded((prev) => !prev)}
+            aria-expanded={isProfileExpanded}
+            className="flex w-full items-center justify-between gap-2 text-left"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <UserCircle2 className="h-4 w-4 shrink-0 text-[#1D4ED8]" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-[15px] font-semibold text-[#0F172A]">
+                    Landlord Profile
+                  </h2>
+                  {savedFlag && (
+                    <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#059669]">
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Saved</span>
+                    </span>
+                  )}
+                </div>
+                <p className="truncate text-[12px] text-[#64748B]">
+                  {isProfileExpanded
+                    ? 'Used on rent receipts, WhatsApp reminders, and reports'
+                    : [profile.name, profile.upiId, profile.pan].filter(Boolean).join(' · ') ||
+                      'Tap to add landlord name, UPI ID, and PAN'}
+                </p>
+              </div>
             </div>
-          </div>
+            <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-semibold text-[#1D4ED8]">
+              <span>{isProfileExpanded ? 'Hide' : 'Edit'}</span>
+              {isProfileExpanded ? (
+                <ChevronUp className="h-4 w-4" />
+              ) : (
+                <ChevronDown className="h-4 w-4" />
+              )}
+            </span>
+          </button>
 
-          <form onSubmit={handleSaveProfile} noValidate className="space-y-3">
+          {isProfileExpanded && (
+          <form onSubmit={handleSaveProfile} noValidate className="space-y-3 border-t border-[#EDF2F7] pt-3">
             <div>
               <label
                 htmlFor="profile-name"
@@ -466,16 +500,10 @@ export const MoreView: React.FC<MoreViewProps> = ({
               disabled={isSavingProfile}
               className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-[8px] bg-[#1D4ED8] px-4 text-[13px] font-semibold text-white hover:bg-[#1E40AF] disabled:opacity-60 transition-colors"
             >
-              {savedFlag ? (
-                <>
-                  <Check className="h-4 w-4" />
-                  <span>Profile Saved</span>
-                </>
-              ) : (
-                <span>{isSavingProfile ? 'Saving...' : 'Save Profile'}</span>
-              )}
+              <span>{isSavingProfile ? 'Saving...' : 'Save Profile'}</span>
             </button>
           </form>
+          )}
         </section>
 
         {/* Right Column on Desktop: Reminders + Reports & Backup */}
@@ -611,6 +639,29 @@ export const MoreView: React.FC<MoreViewProps> = ({
                 </div>
                 <ChevronRight className="h-4 w-4 shrink-0 text-[#94A3B8]" />
               </button>
+
+              {onOpenAnnualTaxReport && (
+                <button
+                  type="button"
+                  onClick={onOpenAnnualTaxReport}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left hover:bg-[#F8F9FB] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[9px] bg-[#EEF2FF] text-[#4338CA]">
+                      <FileSpreadsheet className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[13.5px] font-semibold text-[#0F172A]">
+                        Annual CA / Tax Export (Apr–Mar)
+                      </div>
+                      <div className="text-[11.5px] text-[#64748B]">
+                        Financial Year PDF &amp; CSV statement for ITR &amp; Chartered Accountant
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-[#94A3B8]" />
+                </button>
+              )}
 
               <button
                 type="button"
